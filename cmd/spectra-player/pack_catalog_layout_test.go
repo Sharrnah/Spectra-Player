@@ -18,7 +18,7 @@ func TestPackPopupFitsThreeDuplicatePacksWithoutScroll(t *testing.T) {
 	win := a.NewWindow("Effects")
 	win.Resize(fyne.NewSize(630, 432))
 	e := newTestEffects(win, a.Preferences(), func(in string) string { return in }, nil)
-	win.SetContent(e.content())
+	win.SetContent(widget.NewLabel("Visuals"))
 	e.finishPack(demoPack("Air"), "Air/Air.zip", false)
 	e.finishPack(demoPack("Air"), "Packs/Air", false)
 	e.finishPack(demoPack("Air"), "Other/Air.zip", false)

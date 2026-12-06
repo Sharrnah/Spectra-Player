@@ -2,9 +2,9 @@
 
 A desktop music player for Windows and Linux with audio-reactive shader visuals. Play your own music, then watch the visuals respond to it in real time.
 
-![Spectra Player showing an audio-reactive visual alongside the play queue](docs/spectra-player.png)
+![Spectra Player showing an audio-reactive visual alongside the play queue](docs/spectra-player.jpg)
 
-[▶ Watch the demo on YouTube](https://youtu.be/5UyFyGiYtA8)
+[▶ Watch the demo on YouTube](https://youtu.be/XImZlmiOf4g)
 
 ## Get started
 

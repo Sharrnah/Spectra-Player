@@ -24,9 +24,6 @@ type effectsUI struct {
 	prefs      fyne.Preferences
 	renderer   *nativevisual.Renderer
 	closed     <-chan struct{}
-	loadButton *widget.Button
-	pick       *widget.Button
-	label      *widget.Label
 	packName   string
 	names      []string
 	imported   map[string]spectrapack.Effect
@@ -51,22 +48,21 @@ type effectsUI struct {
 }
 
 func newEffects(window fyne.Window, prefs fyne.Preferences, translate func(string) string, closed <-chan struct{}, dialogs *errorDialogs) *effectsUI {
-	e := &effectsUI{window: window, prefs: prefs, translate: translate, closed: closed, rejected: make(map[string]bool), errors: dialogs, catalog: readPackCatalog(prefs)}
-	e.label = widget.NewLabelWithStyle(translate("Kein Pack geladen"), fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
-	e.label.Truncation = fyne.TextTruncateEllipsis
-	e.pick = widget.NewButtonWithIcon(translate("Effekt wählen"), theme.SearchIcon(), e.chooseEffect)
-	e.pick.Importance = widget.LowImportance
-	e.pick.Disable()
-	e.loadButton = widget.NewButtonWithIcon(translate("Pack laden"), theme.FolderOpenIcon(), e.showPacks)
-	e.updatePackButton()
-	return e
+	return &effectsUI{window: window, prefs: prefs, translate: translate, closed: closed, rejected: make(map[string]bool), errors: dialogs, catalog: readPackCatalog(prefs)}
 }
 
-func (e *effectsUI) content() fyne.CanvasObject {
-	return container.NewBorder(nil, nil, nil,
-		container.NewCenter(container.NewHBox(e.pick, e.loadButton)),
-		e.label,
-	)
+func (e *effectsUI) selectionLabel() string {
+	if e.levels {
+		return e.translate("Audiopegel")
+	}
+	if e.packName == "" {
+		return e.translate("Kein Pack geladen")
+	}
+	return joinContext(e.packName, e.selected)
+}
+
+func (e *effectsUI) canChooseEffect() bool {
+	return !e.loading && !e.levels && len(e.names) > 0
 }
 
 func (e *effectsUI) selectEffect(name string) { e.applyEffect(name, false) }
@@ -82,7 +78,6 @@ func (e *effectsUI) applyEffect(name string, automatic bool) {
 		e.onSelect()
 	}
 	e.selected = name
-	e.label.SetText(joinContext(e.packName, name))
 	if i := e.catalog.index(e.activePath); i >= 0 {
 		p := &e.catalog.Packs[i]
 		p.cursor = name
@@ -110,7 +105,6 @@ func (e *effectsUI) rejectEffect(pack uint64, requested, active string) bool {
 	}
 	e.rejected[requested] = true
 	e.selected = active
-	e.label.SetText(joinContext(e.packName, active))
 	if active != "" {
 		if i := e.catalog.index(e.activePath); i >= 0 {
 			p := &e.catalog.Packs[i]
@@ -215,7 +209,7 @@ func (e *effectsUI) rotationMenu() *fyne.MenuItem {
 }
 
 func (e *effectsUI) chooseEffect() {
-	if !e.pick.Visible() || e.pick.Disabled() {
+	if !e.canChooseEffect() {
 		return
 	}
 	names := slices.Clone(e.names)
@@ -378,8 +372,6 @@ func (e *effectsUI) recoveryPack(exclude string) string {
 func (e *effectsUI) showLevels() {
 	e.levels = true
 	e.packName = ""
-	e.label.SetText(e.translate("Audiopegel"))
-	e.pick.Disable()
 	if e.renderer != nil {
 		e.renderer.ShowLevels()
 	}
@@ -394,7 +386,6 @@ func (e *effectsUI) removePack(path string) {
 	}
 	e.catalog.Packs = slices.Delete(e.catalog.Packs, i, i+1)
 	e.persistCatalog()
-	e.updatePackButton()
 	if packPathKey(e.activePath) != packPathKey(path) {
 		return
 	}
@@ -405,7 +396,6 @@ func (e *effectsUI) removePack(path string) {
 	e.activePath, e.selected, e.names, e.imported = "", "", nil, nil
 	clear(e.rejected)
 	e.rotation.reset()
-	e.loadButton.Enable()
 	e.prefs.SetString("last-pack", "")
 	e.prefs.SetString("pack-effect", "")
 	if e.onSelect != nil {
@@ -445,7 +435,6 @@ func (e *effectsUI) advancePackLoads() {
 	e.loading = true
 	e.loads++
 	load := e.loads
-	e.loadButton.Disable()
 	if !e.ready {
 		e.showStatus("Pack wird geladen …")
 	}
@@ -473,7 +462,6 @@ func (e *effectsUI) completePack(load uint64, pack spectrapack.Pack, path string
 	}
 	request := e.pending
 	e.loading = false
-	e.loadButton.Enable()
 	defer e.advancePackLoads()
 	if err != nil {
 		if i := e.catalog.index(path); i >= 0 {
@@ -503,7 +491,6 @@ func (e *effectsUI) completePack(load uint64, pack spectrapack.Pack, path string
 	if request.shelfOnly && e.activePath != "" {
 		e.catalog.remember(path, pack.Name)
 		e.persistCatalog()
-		e.updatePackButton()
 	} else {
 		e.activatePack(pack, path, restore, request.automatic)
 	}
@@ -574,8 +561,6 @@ func (e *effectsUI) activatePack(pack spectrapack.Pack, path string, restore, au
 	e.prefs.SetString("last-pack", path)
 	e.prefs.SetString("pack-effect", saved)
 	e.persistCatalog()
-	e.pick.Enable()
-	e.updatePackButton()
 	if !transition {
 		e.showStatus("Effekte werden vorbereitet …")
 	}

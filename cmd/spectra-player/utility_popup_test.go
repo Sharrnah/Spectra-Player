@@ -33,12 +33,12 @@ func TestEffectPickerKeyboardSearchAndEscape(t *testing.T) {
 	win := a.NewWindow("test")
 	win.Resize(fyne.NewSize(840, 620))
 	e := newTestEffects(win, a.Preferences(), func(s string) string { return s }, nil)
-	win.SetContent(e.content())
+	win.SetContent(widget.NewLabel("Visuals"))
 	e.finishPack(spectrapack.Pack{Name: "Night", Effects: []spectrapack.Effect{
 		{Name: "Stars", Source: "red"}, {Name: "Moon", Source: "blue"},
 	}}, "night.zip", false)
-	if e.label.Text != "Night · Stars" {
-		t.Fatalf("effect header = %q", e.label.Text)
+	if e.selectionLabel() != "Night · Stars" {
+		t.Fatalf("effect header = %q", e.selectionLabel())
 	}
 	e.chooseEffect()
 	field, ok := win.Canvas().Focused().(*dismissibleEntry)
@@ -61,11 +61,11 @@ func TestEffectPickerKeyboardSearchAndEscape(t *testing.T) {
 	}
 	field.SetText("moon")
 	field.TypedKey(&fyne.KeyEvent{Name: fyne.KeyReturn})
-	if e.selected != "Moon" || e.label.Text != "Night · Moon" || win.Canvas().Overlays().Top() != nil {
+	if e.selected != "Moon" || e.selectionLabel() != "Night · Moon" || win.Canvas().Overlays().Top() != nil {
 		t.Fatal("enter did not choose the first matching effect")
 	}
 	e.unloadPack()
-	if e.label.Text != "Audiopegel" {
+	if e.selectionLabel() != "Audiopegel" {
 		t.Fatal("stale pack name after close")
 	}
 }

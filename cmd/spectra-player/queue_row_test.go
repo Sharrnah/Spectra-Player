@@ -187,7 +187,7 @@ func TestQueueMenusCannotRemoveAfterReorder(t *testing.T) {
 	w.SetContent(q.panel())
 	q.list.Select(0)
 	removeFromMore := findMenuEntry(t, q.queueMenuItems(), "Entfernen")
-	removeFromRow := findMenuEntry(t, q.rowMenuItems(2, true), "Entfernen")
+	removeFromRow := findMenuEntry(t, q.rowMenuItems(2), "Entfernen")
 	q.move(0, 1)
 	removeFromMore.Action()
 	removeFromRow.Action()

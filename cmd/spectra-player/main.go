@@ -40,7 +40,7 @@ func main() {
 	loc := i18n.New(currentLanguage)
 	tr := loc.T
 	a.Settings().SetTheme(theme.DarkTheme())
-	win := a.NewWindow("Spectra Player")
+	win := a.NewWindow(playerWindowTitle)
 	win.SetMaster()
 	engine := player.New()
 	defer engine.Close()
@@ -104,6 +104,7 @@ func main() {
 	effects.onSelect = visualNotice.Hide
 
 	nowPlaying := newNowPlaying(tr("Datei öffnen oder hierher ziehen"))
+	nowPlaying.setWindowTitle = win.SetTitle
 	progress := widget.NewLabel("0:00 / –")
 	audioNotice := widget.NewLabel("")
 	audioNotice.Truncation = fyne.TextTruncateEllipsis
@@ -169,22 +170,26 @@ func main() {
 	toggleSlot := container.NewGridWrap(playbackSize, toggle)
 	previousTrack.Importance, nextTrack.Importance = widget.LowImportance, widget.LowImportance
 	progress.SizeName = theme.SizeNameCaptionText
-	timeline := container.NewBorder(nil, nil, nil, progress, seek)
+	// Keep the track readable when a compact window gives the controls most
+	// of the transport row. The position slider takes the remaining width.
+	track := nowPlaying.content()
+	trackSlot := container.NewGridWrap(fyne.NewSize(220, track.MinSize().Height), track)
+	timeline := container.NewBorder(nil, nil, trackSlot, progress, seek)
 	volumeControl := container.NewHBox(widget.NewLabel(tr("Lautstärke")),
 		container.NewGridWrap(fyne.NewSize(96, volume.MinSize().Height), volume))
-	transport := container.NewBorder(nil, nil, nil,
-		container.NewCenter(container.NewHBox(previousTrack, toggleSlot, nextTrack, widget.NewSeparator(), volumeControl)),
-		nowPlaying.content(),
-	)
+	// Keep the transport in one consistent location, regardless of sidebar tab or selection.
+	playbackModes := container.NewHBox(queue.shuffle, widget.NewLabel(tr("Wiederholen")), queue.repeat)
+	transport := container.NewHBox(previousTrack, toggleSlot, nextTrack, widget.NewSeparator(), volumeControl,
+		widget.NewSeparator(), playbackModes)
 	bottom := container.NewVBox(widget.NewSeparator(), audioNotice, timeline, transport)
 	reactivityPanel := newUtilityPopup(win, tr("Reaktivität"), tr("Schließen"), container.NewVBox(
 		widget.NewLabel(tr("Wie stark die Visuals auf die Musik reagieren.")),
 		container.NewBorder(nil, nil, nil, mixValue, mix),
 	))
 	reactivity := reactivityPanel.Show
-	var openVisualMenu func(fyne.Position)
-	surface := newVisualContext(visuals.main.content, func(pos fyne.Position) { openVisualMenu(pos) })
-	visualPane := container.NewBorder(effects.content(), visualNotice, nil, nil, surface)
+	var visualMenu func() *fyne.Menu
+	surface := newVisualControls(win, visuals.main.content, func() *fyne.Menu { return visualMenu() })
+	visualPane := container.NewBorder(nil, visualNotice, nil, nil, surface)
 	libraryDir := ""
 	if uri := a.Storage().RootURI(); uri != nil {
 		libraryDir = filepath.FromSlash(uri.Path())
@@ -271,12 +276,16 @@ func main() {
 	})
 	reactivityItem := fyne.NewMenuItem(tr("Reaktivität"), reactivity)
 	resetLyrics := fyne.NewMenuItem(tr("Songtext-Position zurücksetzen"), visuals.resetLyricPlacement)
-	openVisualMenu = func(pos fyne.Position) {
+	visualMenu = func() *fyne.Menu {
 		next := nextEffect(effects.names, effects.selected, effects.rejected)
-		items := []*fyne.MenuItem{
-			openVisualWindow,
-			fyne.NewMenuItemSeparator(),
-			sidebarAction(tr("Effekt wählen"), !effects.pick.Disabled(), effects.chooseEffect),
+		// Make the selected effect both legible and actionable instead of
+		// showing a low-contrast disabled heading.
+		items := []*fyne.MenuItem{openVisualWindow, fyne.NewMenuItemSeparator()}
+		if effects.canChooseEffect() {
+			label := visualMenuHeading(joinContext(tr("Effekt wählen"), effects.selectionLabel()), win.Canvas().Size().Width)
+			items = append(items, fyne.NewMenuItem(label, effects.chooseEffect))
+		}
+		items = append(items,
 			sidebarAction(tr("Nächster Effekt"), next != "" && !effects.loading, func() { effects.selectEffect(next) }),
 			rotationItem, rotationScope, transitionItem, quality.item, reactivityItem,
 			fyne.NewMenuItemSeparator(),
@@ -284,8 +293,8 @@ func main() {
 			sidebarAction(tr("Pack hinzufügen"), !effects.loading, effects.choosePack),
 			fyne.NewMenuItemSeparator(),
 			captions, preview, resetLyrics,
-		}
-		widget.ShowPopUpMenuAtPosition(fyne.NewMenu(tr("Visuals"), items...), win.Canvas(), pos)
+		)
+		return fyne.NewMenu(tr("Visuals"), items...)
 	}
 	menu = fyne.NewMainMenu(
 		fyne.NewMenu(tr("Datei"),

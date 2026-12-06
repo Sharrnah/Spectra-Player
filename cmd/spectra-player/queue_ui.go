@@ -19,7 +19,6 @@ import (
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/storage"
-	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 )
 
@@ -42,7 +41,6 @@ type queueUI struct {
 	marker     queueMarker
 	status     *widget.Label
 	count      *widget.Label
-	playButton *widget.Button
 	emptyHelp  fyne.CanvasObject
 	content    *fyne.Container
 	shuffle    *widget.Check
@@ -62,6 +60,7 @@ func newQueue(window fyne.Window, prefs fyne.Preferences, engine *player.Engine,
 			q.data = restored
 		}
 	}
+	q.initPlaybackModes()
 	return q
 }
 
@@ -70,6 +69,36 @@ func (q *queueUI) trackLabel(path string) string {
 		return trackLabel(path, medialib.Track{})
 	}
 	return q.labels.label(path)
+}
+
+func (q *queueUI) initPlaybackModes() {
+	t := q.locale.T
+	q.shuffle = widget.NewCheck(t("Zufall"), nil)
+	q.shuffle.SetChecked(q.data.Shuffle)
+	q.shuffle.OnChanged = func(v bool) {
+		q.queueEdited()
+		q.data.SetShuffle(v)
+		q.save()
+	}
+	repeatModes := []playlist.Repeat{playlist.None, playlist.All, playlist.One}
+	repeatLabels := []string{t("Aus"), t("Alle"), t("Ein Titel")}
+	q.repeat = widget.NewSelect(repeatLabels, nil)
+	for i, mode := range repeatModes {
+		if q.data.Repeat == mode {
+			q.repeat.SetSelectedIndex(i)
+			break
+		}
+	}
+	q.repeat.OnChanged = func(label string) {
+		for i, option := range repeatLabels {
+			if label == option {
+				q.queueEdited()
+				q.data.Repeat = repeatModes[i]
+				q.save()
+				break
+			}
+		}
+	}
 }
 
 func (q *queueUI) panel() fyne.CanvasObject {
@@ -89,52 +118,20 @@ func (q *queueUI) panel() fyne.CanvasObject {
 	}
 	q.list.OnSelected = func(index widget.ListItemID) {
 		q.selected = index
-		q.refreshSelection()
 	}
 	q.list.OnUnselected = func(index widget.ListItemID) {
 		if q.selected == index {
 			q.selected = -1
-			q.refreshSelection()
 		}
 	}
-	q.shuffle = widget.NewCheck(t("Zufall"), func(v bool) {
-		q.queueEdited()
-		q.data.SetShuffle(v)
-		q.save()
-	})
-	q.shuffle.SetChecked(q.data.Shuffle)
-	repeatModes := []playlist.Repeat{playlist.None, playlist.All, playlist.One}
-	repeatLabels := []string{t("Aus"), t("Alle"), t("Ein Titel")}
-	q.repeat = widget.NewSelect(repeatLabels, func(label string) {
-		for i, option := range repeatLabels {
-			if label == option {
-				q.queueEdited()
-				q.data.Repeat = repeatModes[i]
-				q.save()
-				break
-			}
-		}
-	})
-	for i, mode := range repeatModes {
-		if q.data.Repeat == mode {
-			q.repeat.SetSelectedIndex(i)
-			break
-		}
-	}
-	q.playButton = widget.NewButtonWithIcon(t("Abspielen"), theme.MediaPlayIcon(), func() { q.play(q.selected) })
 	add := sidebarMenu(q.window, t("Hinzufügen"), q.addMenuItems)
 	more := sidebarMenu(q.window, t("Mehr"), q.queueMenuItems)
 	q.refresh()
 	top := container.NewVBox(
 		container.NewBorder(nil, nil, nil, add, sidebarLabel(t("Aktuelle Wiedergabe"), true)),
-		q.count,
+		container.NewBorder(nil, nil, nil, more, q.count),
 	)
-	bottom := container.NewVBox(
-		q.status,
-		container.NewBorder(nil, nil, nil, more, q.playButton),
-		container.NewGridWithColumns(2, q.shuffle, container.NewBorder(nil, nil, widget.NewLabel(t("Wiederholen")), nil, q.repeat)),
-	)
-	q.content = container.NewBorder(top, bottom, nil, nil, container.NewStack(q.list, q.emptyHelp))
+	q.content = container.NewBorder(top, q.status, nil, nil, container.NewStack(q.list, q.emptyHelp))
 	return q.content
 }
 
@@ -154,7 +151,7 @@ func (q *queueUI) addMenuItems() []*fyne.MenuItem {
 // More and the row's context menu use the same commands. Keep the exact
 // occurrence scoped to the queue revision so a stale popup cannot act on a
 // different row (including another occurrence of the same file).
-func (q *queueUI) rowMenuItems(index int, includePlay bool) []*fyne.MenuItem {
+func (q *queueUI) rowMenuItems(index int) []*fyne.MenuItem {
 	t := q.locale.T
 	count, revision := len(q.data.Tracks), q.revision
 	hasRow := index >= 0 && index < count
@@ -166,31 +163,22 @@ func (q *queueUI) rowMenuItems(index int, includePlay bool) []*fyne.MenuItem {
 			}
 		})
 	}
-	items := make([]*fyne.MenuItem, 0, 4)
-	if includePlay {
-		items = append(items, forRow("Abspielen", true, func() { q.play(index) }))
-	}
-	return append(items,
+	return []*fyne.MenuItem{
+		forRow("Abspielen", true, func() { q.play(index) }),
 		forRow("Nach oben verschieben", index > 0, func() { q.move(index, index-1) }),
 		forRow("Nach unten verschieben", index < count-1, func() { q.move(index, index+1) }),
 		forRow("Entfernen", true, func() { q.remove(index) }),
-	)
+	}
 }
 
 func (q *queueUI) queueMenuItems() []*fyne.MenuItem {
 	t := q.locale.T
 	hasTracks := len(q.data.Tracks) > 0
-	return append(q.rowMenuItems(q.selected, false),
+	return append(q.rowMenuItems(q.selected),
 		fyne.NewMenuItemSeparator(),
 		sidebarAction(t("M3U speichern"), hasTracks, q.export),
 		sidebarAction(t("Warteschlange leeren"), hasTracks, q.clear),
 	)
-}
-
-func (q *queueUI) refreshSelection() {
-	if q.playButton != nil {
-		sidebarEnable(q.playButton, q.selected >= 0 && q.selected < len(q.data.Tracks))
-	}
 }
 
 func (q *queueUI) remove(index int) {
@@ -246,7 +234,6 @@ func (q *queueUI) refresh() {
 	if q.list != nil {
 		q.list.Refresh()
 	}
-	q.refreshSelection()
 	if q.emptyHelp != nil {
 		if len(q.data.Tracks) == 0 {
 			q.emptyHelp.Show()

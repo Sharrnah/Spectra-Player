@@ -10,16 +10,6 @@ import (
 	"fyne.io/fyne/v2/widget"
 )
 
-func (e *effectsUI) updatePackButton() {
-	if len(e.catalog.Packs) == 0 {
-		e.loadButton.SetText(e.translate("Pack laden"))
-		e.loadButton.SetIcon(theme.FolderOpenIcon())
-		return
-	}
-	e.loadButton.SetText(e.translate("Packs"))
-	e.loadButton.SetIcon(theme.MenuDropDownIcon())
-}
-
 func (e *effectsUI) setMix(value bool) {
 	e.catalog.Mix = value
 	e.rotation.reset()

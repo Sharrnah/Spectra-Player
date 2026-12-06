@@ -14,11 +14,11 @@ func TestPackScopeAndStartupSelection(t *testing.T) {
 	a := test.NewApp()
 	defer a.Quit()
 	e := newTestEffects(nil, a.Preferences(), func(s string) string { return s }, nil)
-	if e.acceptFrame(0) || len(e.names) != 0 || !e.pick.Disabled() {
+	if e.acceptFrame(0) || len(e.names) != 0 || e.canChooseEffect() {
 		t.Fatal("startup exposes a provisional shader")
 	}
 	e.startup("")
-	if !e.acceptFrame(0) || len(e.names) != 0 || !e.pick.Disabled() {
+	if !e.acceptFrame(0) || len(e.names) != 0 || e.canChooseEffect() {
 		t.Fatal("neutral view must not be a selectable effect")
 	}
 
@@ -52,7 +52,7 @@ func TestPackScopeAndStartupSelection(t *testing.T) {
 	}
 	old = e.pack
 	e.unloadPack()
-	if e.acceptFrame(old) || !e.acceptFrame(0) || e.prefs.String("last-pack") != "" || !e.pick.Disabled() {
+	if e.acceptFrame(old) || !e.acceptFrame(0) || e.prefs.String("last-pack") != "" || e.canChooseEffect() {
 		t.Fatal("closing a pack did not return to neutral levels")
 	}
 	e.finishPack(pack, "phasefield.zip", false)

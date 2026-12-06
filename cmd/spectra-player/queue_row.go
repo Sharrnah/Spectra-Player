@@ -159,7 +159,7 @@ func (r *queueRow) TappedSecondary(event *fyne.PointEvent) {
 	}
 	q, index := r.queue, r.index
 	focusListRow(q.list, index)
-	menu := fyne.NewMenu(q.locale.T("Warteschlange"), q.rowMenuItems(index, true)...)
+	menu := fyne.NewMenu(q.locale.T("Warteschlange"), q.rowMenuItems(index)...)
 	widget.ShowPopUpMenuAtPosition(menu, q.window.Canvas(), event.AbsolutePosition)
 }
 

@@ -94,7 +94,7 @@ func TestPackPopupShowsSelectionAndSavesScope(t *testing.T) {
 	win := a.NewWindow("Effects")
 	win.Resize(fyne.NewSize(800, 640))
 	e := newTestEffects(win, a.Preferences(), func(key string) string { return key }, nil)
-	win.SetContent(e.content())
+	win.SetContent(widget.NewLabel("Visuals"))
 	e.finishPack(demoPack("Winter"), "winter", false)
 	e.finishPack(demoPack("Night"), "night", false)
 	e.showPacks()

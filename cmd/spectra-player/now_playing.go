@@ -9,12 +9,15 @@ import (
 	"fyne.io/fyne/v2/widget"
 )
 
+const playerWindowTitle = "Spectra Player"
+
 type nowPlaying struct {
-	title   *widget.Label
-	empty   string
-	path    string
-	request uint64
-	tags    medialib.Track
+	setWindowTitle func(string)
+	title          *widget.Label
+	empty          string
+	path           string
+	request        uint64
+	tags           medialib.Track
 }
 
 func newNowPlaying(empty string) *nowPlaying {
@@ -67,6 +70,10 @@ func (n *nowPlaying) apply(fallback string) {
 	title := strings.TrimSpace(n.tags.Title)
 	if title == "" {
 		title = fallback
+	}
+	if n.setWindowTitle != nil {
+		// Put the track first so it is still visible in short taskbar labels.
+		n.setWindowTitle(joinContext(title, playerWindowTitle))
 	}
 	if title == "" {
 		title = n.empty

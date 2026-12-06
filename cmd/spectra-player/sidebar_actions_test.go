@@ -28,7 +28,7 @@ func TestSidebarQueueActionsReflectSelection(t *testing.T) {
 	w := a.NewWindow("queue")
 	q := newTestQueue(w, a.Preferences(), player.New(), func(string) error { return nil }, nil, i18n.New(i18n.German))
 	w.SetContent(q.panel())
-	if q.playButton.Disabled() != true || !findMenuEntry(t, q.queueMenuItems(), "M3U speichern").Disabled {
+	if !findMenuEntry(t, q.queueMenuItems(), "Abspielen").Disabled || !findMenuEntry(t, q.queueMenuItems(), "M3U speichern").Disabled {
 		t.Fatal("empty queue exposes an unavailable action")
 	}
 	toggle := findMenuEntry(t, q.addMenuItems(), "Unterordner einbeziehen")
@@ -39,7 +39,7 @@ func TestSidebarQueueActionsReflectSelection(t *testing.T) {
 	q.appendTracks([]string{"alpha.mp3", "beta.mp3"}, false)
 	q.list.Select(1)
 	items := q.queueMenuItems()
-	if q.playButton.Disabled() || !findMenuEntry(t, items, "Nach unten verschieben").Disabled {
+	if findMenuEntry(t, items, "Abspielen").Disabled || !findMenuEntry(t, items, "Nach unten verschieben").Disabled {
 		t.Fatal("selection actions did not update")
 	}
 	findMenuEntry(t, items, "Nach oben verschieben").Action()
