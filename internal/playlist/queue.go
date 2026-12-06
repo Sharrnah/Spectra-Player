@@ -64,17 +64,35 @@ func (q *Queue) Append(paths []string) int {
 
 func (q *Queue) SetShuffle(value bool) { q.Shuffle = value; q.bag = nil; q.history = nil }
 
-func (q *Queue) Remove(index int) {
-	if index < 0 || index >= len(q.Tracks) {
-		return
+func (q *Queue) Remove(index int) { q.RemoveMany([]int{index}) }
+
+// RemoveMany removes row occurrences atomically and updates the current index
+// once. Invalid indices and duplicates do not affect the resulting queue.
+func (q *Queue) RemoveMany(indices []int) bool {
+	remove := make(map[int]bool, len(indices))
+	for _, i := range indices {
+		if i >= 0 && i < len(q.Tracks) {
+			remove[i] = true
+		}
 	}
-	q.Tracks = append(q.Tracks[:index], q.Tracks[index+1:]...)
-	if q.Current > index {
-		q.Current--
-	} else if q.Current == index {
-		q.Current = -1
+	if len(remove) == 0 {
+		return false
 	}
+	tracks := q.Tracks[:0]
+	current := -1
+	for i, track := range q.Tracks {
+		if remove[i] {
+			continue
+		}
+		if i == q.Current {
+			current = len(tracks)
+		}
+		tracks = append(tracks, track)
+	}
+	clear(q.Tracks[len(tracks):])
+	q.Tracks, q.Current = tracks, current
 	q.bag, q.history = nil, nil
+	return true
 }
 
 func (q *Queue) Move(from, to int) bool {

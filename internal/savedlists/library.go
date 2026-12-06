@@ -93,19 +93,35 @@ func (l *Library) Replace(name string, tracks []string) error {
 // AppendTrack adds a nonempty path to the end of an existing playlist.
 // It reports whether the path was added; an exact duplicate is a no-op.
 func (l *Library) AppendTrack(name, path string) (bool, error) {
+	added, err := l.AppendTracks(name, []string{path})
+	return added > 0, err
+}
+
+// AppendTracks adds non-empty paths not already in the playlist, in input order.
+func (l *Library) AppendTracks(name string, paths []string) (int, error) {
 	name, err := normalize(name)
 	if err != nil {
-		return false, err
+		return 0, err
 	}
 	i := l.index(name)
 	if i < 0 {
-		return false, ErrNotFound
+		return 0, ErrNotFound
 	}
-	if path == "" || slices.Contains(l.entries[i].Tracks, path) {
-		return false, nil
+
+	tracks := l.entries[i].Tracks
+	seen := make(map[string]bool, len(tracks)+len(paths))
+	for _, path := range tracks {
+		seen[path] = true
 	}
-	l.entries[i].Tracks = append(l.entries[i].Tracks, path)
-	return true, nil
+	before := len(tracks)
+	for _, path := range paths {
+		if path != "" && !seen[path] {
+			tracks = append(tracks, path)
+			seen[path] = true
+		}
+	}
+	l.entries[i].Tracks = tracks
+	return len(tracks) - before, nil
 }
 
 // Rename changes a playlist's name, preserving its tracks.

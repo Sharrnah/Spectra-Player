@@ -196,12 +196,12 @@ func (p *playlistsUI) createEmpty() {
 	})
 }
 
-// addTrackItems captures the chosen track and reports status in the invoking pane.
-func (p *playlistsUI) addTrackItems(path string, report func(string)) []*fyne.MenuItem {
+// addTrackItems captures the chosen tracks and reports status in the invoking pane.
+func (p *playlistsUI) addTrackItems(paths []string, report func(string)) []*fyne.MenuItem {
 	t := p.tr
 	items := []*fyne.MenuItem{fyne.NewMenuItem(t("Neue Playlist …"), func() {
 		p.askName(t("Neue Playlist"), "", func(name string) error {
-			if err := p.data.Save(name, []string{path}); err != nil {
+			if err := p.data.Save(name, paths); err != nil {
 				return err
 			}
 			name = strings.Join(strings.Fields(name), " ")
@@ -216,11 +216,11 @@ func (p *playlistsUI) addTrackItems(path string, report func(string)) []*fyne.Me
 	}
 	for _, name := range names {
 		items = append(items, fyne.NewMenuItem(name, func() {
-			added, err := p.data.AppendTrack(name, path)
+			added, err := p.data.AppendTracks(name, paths)
 			switch {
 			case err != nil:
 				dialog.ShowError(err, p.win)
-			case added:
+			case added > 0:
 				p.refresh(p.selected)
 				report(fmt.Sprintf(t("Zu „%s“ hinzugefügt."), name))
 			default:

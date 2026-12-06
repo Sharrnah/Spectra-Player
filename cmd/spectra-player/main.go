@@ -208,8 +208,8 @@ func main() {
 		refreshTrackLabels()
 	}
 	saved.librarySearch = func(query string) []medialib.Track { return musicLibrary.searchIndex.Search(query) }
-	musicLibrary.playlistItems = func(path string) []*fyne.MenuItem {
-		return saved.addTrackItems(path, musicLibrary.setStatus)
+	musicLibrary.playlistItems = func(paths []string) []*fyne.MenuItem {
+		return saved.addTrackItems(paths, musicLibrary.setStatus)
 	}
 	lyricsView := newLyricsUI(engine, tr, seekTo, done, a.Preferences())
 	if libraryDir != "" {

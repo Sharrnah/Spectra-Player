@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 
 	"example.local/spectra-player/internal/medialib"
@@ -46,11 +45,24 @@ func (d *playlistDraft) move(from, to int) bool {
 	return true
 }
 
-func (d *playlistDraft) remove(i int) bool {
-	if !d.valid(i) {
+func (d *playlistDraft) remove(i int) bool { return d.removeMany([]int{i}) }
+
+func (d *playlistDraft) removeMany(indices []int) bool {
+	remove := make(map[int]bool, len(indices))
+	for _, i := range indices {
+		if d.valid(i) {
+			remove[i] = true
+		}
+	}
+	if len(remove) == 0 {
 		return false
 	}
-	d.tracks = slices.Delete(d.tracks, i, i+1)
+	i := 0
+	d.tracks = slices.DeleteFunc(d.tracks, func(string) bool {
+		selected := remove[i]
+		i++
+		return selected
+	})
 	return true
 }
 
@@ -59,9 +71,10 @@ type playlistEditor struct {
 	name                   string
 	draft                  playlistDraft
 	selected               int
+	revision               uint64
 	pickerOpen             bool
 	modal                  *dialog.CustomDialog
-	list                   *widget.List
+	list                   *trackList
 	empty                  fyne.CanvasObject
 	count                  *widget.Label
 	notice                 *widget.Label
@@ -85,22 +98,16 @@ func (e *playlistEditor) active() bool { return e.owner.editor == e }
 
 func (e *playlistEditor) show() {
 	t := e.owner.tr
-	e.list = widget.NewList(func() int { return len(e.draft.tracks) }, func() fyne.CanvasObject {
-		return sidebarLabel(t("Titel"), false)
-	}, func(i widget.ListItemID, obj fyne.CanvasObject) {
-		if !e.draft.valid(i) {
-			return
-		}
-		path := e.draft.tracks[i]
-		obj.(*widget.Label).SetText(strconv.Itoa(i+1) + "  " + e.owner.queue.trackLabel(path))
-	})
-	e.list.OnSelected = func(i widget.ListItemID) { e.selected = i; e.refreshButtons() }
-	e.list.OnUnselected = func(i widget.ListItemID) {
-		if i == e.selected {
-			e.selected = -1
-			e.refreshButtons()
-		}
-	}
+	e.list = newTrackList(func() int { return len(e.draft.tracks) }, func() fyne.CanvasObject {
+		return newPlaylistEditorRow(e)
+	}, func(i int, obj fyne.CanvasObject) {
+		obj.(*playlistEditorRow).bind(i)
+	}, func(i int) {
+		e.selected = i
+		e.refreshButtons()
+	}, func() bool {
+		return e.active() && !e.pickerOpen && e.owner.win.Canvas().Focused() == e.list
+	}, e.removeSelected)
 
 	e.empty = sidebarEmpty(sidebarLabel(t("Füge Dateien oder Titel aus deiner Bibliothek hinzu."), false))
 	e.notice = sidebarLabel(t("Du kannst Dateien auch hierher ziehen."), false)
@@ -146,9 +153,10 @@ func showPlaylistDialog(d *dialog.CustomDialog, w fyne.Window) {
 }
 
 func (e *playlistEditor) refreshButtons() {
-	sidebarEnable(e.up, e.selected > 0 && e.draft.valid(e.selected))
-	sidebarEnable(e.down, e.draft.valid(e.selected) && e.selected < len(e.draft.tracks)-1)
-	sidebarEnable(e.remove, e.draft.valid(e.selected))
+	single := len(e.list.rows) == 1
+	sidebarEnable(e.up, single && e.selected > 0 && e.draft.valid(e.selected))
+	sidebarEnable(e.down, single && e.draft.valid(e.selected) && e.selected < len(e.draft.tracks)-1)
+	sidebarEnable(e.remove, len(e.list.rows) > 0)
 	sidebarEnable(e.save, e.draft.dirty())
 }
 
@@ -163,22 +171,22 @@ func (e *playlistEditor) refresh() {
 	e.refreshButtons()
 }
 func (e *playlistEditor) move(delta int) {
-	if !e.draft.move(e.selected, e.selected+delta) {
+	if len(e.list.rows) != 1 || !e.draft.move(e.selected, e.selected+delta) {
 		return
 	}
+	e.revision++
 	e.list.Select(e.selected + delta)
 	e.refresh()
 }
-func (e *playlistEditor) removeSelected() {
-	old := e.selected
-	if !e.draft.remove(old) {
+func (e *playlistEditor) removeSelected() { e.removeTracks(e.list.indices()) }
+
+func (e *playlistEditor) removeTracks(indices []int) {
+	if !e.draft.removeMany(indices) {
 		return
 	}
+	e.revision++
 	e.list.UnselectAll()
 	e.refresh()
-	if len(e.draft.tracks) > 0 {
-		e.list.Select(min(old, len(e.draft.tracks)-1))
-	}
 }
 func (e *playlistEditor) add(tracks []string, skipped int) {
 	if !e.active() {
@@ -186,6 +194,7 @@ func (e *playlistEditor) add(tracks []string, skipped int) {
 	}
 	start := len(e.draft.tracks)
 	e.draft.tracks = append(e.draft.tracks, tracks...)
+	e.revision++
 	e.notice.SetText(fmt.Sprintf(e.owner.tr("%d hinzugefügt · %d übersprungen"), len(tracks), skipped))
 	e.refresh()
 	if len(tracks) > 0 {

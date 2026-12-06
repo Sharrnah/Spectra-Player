@@ -24,12 +24,15 @@ type queueRow struct {
 	name, number       *widget.Label
 	icon               *widget.Icon
 	content            *fyne.Container
+	selection          *canvas.Rectangle
 	primary, secondary *queueRowPress
 }
 
 type queueRowPress struct {
 	index    int
 	revision uint64
+	modifier fyne.KeyModifier
+	selected bool
 }
 
 var (
@@ -39,27 +42,7 @@ var (
 	_ desktop.Mouseable      = (*queueRow)(nil)
 	_ fyne.Draggable         = (*queueGrip)(nil)
 	_ desktop.Cursorable     = (*queueGrip)(nil)
-	_ fyne.Focusable         = (*queueList)(nil)
 )
-
-// Delete is only a queue command when the queue list itself has focus.
-// A global handler would also remove tracks while editing another view.
-type queueList struct {
-	widget.List
-	queue *queueUI
-}
-
-func (l *queueList) TypedKey(event *fyne.KeyEvent) {
-	if event.Name != fyne.KeyDelete {
-		l.List.TypedKey(event)
-		return
-	}
-	q := l.queue
-	c := q.window.Canvas()
-	if c.Focused() == l && c.Overlays().Top() == nil && q.content.Visible() {
-		q.remove(q.selected)
-	}
-}
 
 type queueMarker uint8
 
@@ -91,7 +74,9 @@ func newQueueRow(q *queueUI) *queueRow {
 	marker := container.NewStack(spacer, row.number, container.NewCenter(row.icon))
 	grip := &queueGrip{row: row}
 	grip.ExtendBaseWidget(grip)
-	row.content = container.NewBorder(nil, nil, container.NewHBox(grip, marker), nil, row.name)
+	row.selection = canvas.NewRectangle(color.Transparent)
+	row.selection.Hide()
+	row.content = container.NewStack(row.selection, container.NewBorder(nil, nil, container.NewHBox(grip, marker), nil, row.name))
 	row.ExtendBaseWidget(row)
 	return row
 }
@@ -103,6 +88,7 @@ func (r *queueRow) CreateRenderer() fyne.WidgetRenderer {
 func (r *queueRow) bind(index int) {
 	r.index, r.revision = index, r.queue.revision
 	r.name.SetText(r.queue.trackLabel(r.queue.data.Tracks[index]))
+	paintTrackSelection(r.selection, r.queue.list.isSelected(index))
 	marker := queueNumber
 	if r.queue.data.Current == index {
 		marker = r.queue.marker
@@ -123,7 +109,7 @@ func (r *queueRow) bind(index int) {
 }
 
 func (r *queueRow) MouseDown(event *desktop.MouseEvent) {
-	press := &queueRowPress{index: r.index, revision: r.revision}
+	press := &queueRowPress{index: r.index, revision: r.revision, modifier: event.Modifier}
 	switch event.Button {
 	case desktop.MouseButtonPrimary:
 		r.primary = press
@@ -132,7 +118,14 @@ func (r *queueRow) MouseDown(event *desktop.MouseEvent) {
 	}
 }
 
-func (*queueRow) MouseUp(*desktop.MouseEvent) {}
+// Select on release, before Fyne resolves single vs. double tap.
+func (r *queueRow) MouseUp(event *desktop.MouseEvent) {
+	press := r.primary
+	if event.Button == desktop.MouseButtonPrimary && press != nil && !press.selected && r.containsTap(&event.PointEvent, press) {
+		press.selected = true
+		r.queue.list.click(r.index, press.modifier)
+	}
+}
 
 func (r *queueRow) Tapped(event *fyne.PointEvent) { r.activate(event, false) }
 
@@ -145,8 +138,14 @@ func (r *queueRow) activate(event *fyne.PointEvent, play bool) {
 		return
 	}
 	index := r.index
-	focusListRow(r.queue.list, index)
-	if play {
+	var mod fyne.KeyModifier
+	if press != nil {
+		mod = press.modifier
+	}
+	if press == nil || !press.selected {
+		r.queue.list.click(index, mod)
+	}
+	if play && mod == 0 {
 		r.queue.play(index)
 	}
 }
@@ -158,7 +157,7 @@ func (r *queueRow) TappedSecondary(event *fyne.PointEvent) {
 		return
 	}
 	q, index := r.queue, r.index
-	focusListRow(q.list, index)
+	q.list.context(index)
 	menu := fyne.NewMenu(q.locale.T("Warteschlange"), q.rowMenuItems(index)...)
 	widget.ShowPopUpMenuAtPosition(menu, q.window.Canvas(), event.AbsolutePosition)
 }

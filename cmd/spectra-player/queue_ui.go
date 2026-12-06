@@ -37,7 +37,7 @@ type queueUI struct {
 	revision   uint64
 	ended      bool
 	advanceRun *queueAdvance
-	list       *queueList
+	list       *trackList
 	marker     queueMarker
 	status     *widget.Label
 	count      *widget.Label
@@ -107,23 +107,16 @@ func (q *queueUI) panel() fyne.CanvasObject {
 	q.status.Hide()
 	q.count = sidebarLabel("", false)
 	q.emptyHelp = sidebarEmpty(sidebarLabel(t("Dateien hierher ziehen oder hinzufügen."), false))
-	q.list = &queueList{queue: q}
-	q.list.ExtendBaseWidget(q.list)
-	q.list.Length = func() int { return len(q.data.Tracks) }
-	q.list.CreateItem = func() fyne.CanvasObject { return newQueueRow(q) }
-	q.list.UpdateItem = func(i widget.ListItemID, obj fyne.CanvasObject) {
+	q.list = newTrackList(func() int { return len(q.data.Tracks) }, func() fyne.CanvasObject {
+		return newQueueRow(q)
+	}, func(i int, obj fyne.CanvasObject) {
 		if i >= 0 && i < len(q.data.Tracks) {
 			obj.(*queueRow).bind(i)
 		}
-	}
-	q.list.OnSelected = func(index widget.ListItemID) {
-		q.selected = index
-	}
-	q.list.OnUnselected = func(index widget.ListItemID) {
-		if q.selected == index {
-			q.selected = -1
-		}
-	}
+	}, func(i int) { q.selected = i }, func() bool {
+		c := q.window.Canvas()
+		return c.Focused() == q.list && c.Overlays().Top() == nil && q.content.Visible()
+	}, func() { q.remove(q.list.indices()...) })
 	add := sidebarMenu(q.window, t("Hinzufügen"), q.addMenuItems)
 	more := sidebarMenu(q.window, t("Mehr"), q.queueMenuItems)
 	q.refresh()
@@ -163,11 +156,16 @@ func (q *queueUI) rowMenuItems(index int) []*fyne.MenuItem {
 			}
 		})
 	}
+	indices := []int{index}
+	if q.list.isSelected(index) {
+		indices = q.list.indices()
+	}
+	single := len(indices) == 1
 	return []*fyne.MenuItem{
 		forRow("Abspielen", true, func() { q.play(index) }),
-		forRow("Nach oben verschieben", index > 0, func() { q.move(index, index-1) }),
-		forRow("Nach unten verschieben", index < count-1, func() { q.move(index, index+1) }),
-		forRow("Entfernen", true, func() { q.remove(index) }),
+		forRow("Nach oben verschieben", single && index > 0, func() { q.move(index, index-1) }),
+		forRow("Nach unten verschieben", single && index < count-1, func() { q.move(index, index+1) }),
+		forRow("Entfernen", true, func() { q.remove(indices...) }),
 	}
 }
 
@@ -181,15 +179,14 @@ func (q *queueUI) queueMenuItems() []*fyne.MenuItem {
 	)
 }
 
-func (q *queueUI) remove(index int) {
-	if index < 0 || index >= len(q.data.Tracks) {
+func (q *queueUI) remove(indices ...int) {
+	current := q.data.Current
+	if !q.data.RemoveMany(indices) {
 		return
 	}
-	if q.data.Current == index {
+	if current >= 0 && q.data.Current < 0 {
 		q.engine.Close()
 	}
-	q.data.Remove(index)
-	q.selected = -1
 	q.list.UnselectAll()
 	q.sync()
 }
@@ -290,7 +287,9 @@ func (q *queueUI) loadTrack(index int, back bool) error {
 	q.cancelAdvance()
 	q.ended = false
 	q.data.Activate(index, back)
-	q.list.Select(index)
+	if len(q.list.rows) <= 1 {
+		q.list.Select(index)
+	}
 	q.sync()
 	return nil
 }

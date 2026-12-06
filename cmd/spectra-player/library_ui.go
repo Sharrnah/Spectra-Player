@@ -29,7 +29,7 @@ type libraryUI struct {
 	search           *widget.Entry
 	clearSearch      *widget.Button
 	resultActions    []*widget.Button
-	list             *widget.List
+	list             *trackList
 	message          *widget.Label
 	rootsLabel       *widget.Label
 	addFolder        *widget.Button
@@ -40,7 +40,7 @@ type libraryUI struct {
 	scanning         bool
 	scanButton       *widget.Button
 	cancelScan       context.CancelFunc
-	playlistItems    func(string) []*fyne.MenuItem
+	playlistItems    func([]string) []*fyne.MenuItem
 	onCatalogChanged func(medialib.SearchIndex)
 }
 
@@ -132,7 +132,7 @@ func (l *libraryUI) panel() fyne.CanvasObject {
 	l.rootsLabel = sidebarLabel("", false)
 	l.emptyText = sidebarLabel("", false)
 	l.emptyHelp = sidebarEmpty(l.emptyText)
-	l.list = widget.NewList(func() int { return len(l.filtered) }, func() fyne.CanvasObject {
+	l.list = newTrackList(func() int { return len(l.filtered) }, func() fyne.CanvasObject {
 		return newLibraryRow(l)
 	}, func(i widget.ListItemID, obj fyne.CanvasObject) {
 		row := obj.(*libraryRow)
@@ -141,25 +141,28 @@ func (l *libraryUI) panel() fyne.CanvasObject {
 			return
 		}
 		row.bind(i, l.filtered[i])
-	})
-	l.list.OnSelected = func(i widget.ListItemID) { l.selection = i }
-	l.list.OnUnselected = func(i widget.ListItemID) {
-		if l.selection == i {
-			l.selection = -1
-		}
-	}
+	}, func(i int) { l.selection = i }, func() bool {
+		c := l.win.Canvas()
+		return l.content != nil && l.content.Visible() && c.Focused() == l.list && c.Overlays().Top() == nil
+	}, nil)
 	l.search.OnChanged = func(string) { l.filter() }
 	l.search.OnSubmitted = func(string) { l.playResult() }
 	l.addFolder = widget.NewButtonWithIcon(t("Musikordner hinzufügen"), theme.FolderOpenIcon(), l.chooseRoot)
 	l.scanButton = widget.NewButton(t("Scan abbrechen"), l.cancelActiveScan)
 	options := sidebarMenu(l.win, t("Optionen"), l.optionItems)
 	play := widget.NewButton(t("Abspielen"), l.playResult)
-	appendOne := widget.NewButton(t("Zur Warteschlange"), func() {
-		if track, ok := l.selected(); ok {
-			l.add([]medialib.Track{track}, false)
+	appendSelected := widget.NewButton(t("Zur Warteschlange"), func() {
+		tracks := l.selectedTracks()
+		if len(tracks) == 0 {
+			if track, ok := l.selected(); ok {
+				tracks = []medialib.Track{track}
+			}
+		}
+		if len(tracks) > 0 {
+			l.add(tracks, false)
 		}
 	})
-	l.resultActions = []*widget.Button{play, appendOne}
+	l.resultActions = []*widget.Button{play, appendSelected}
 	l.filter()
 	l.refreshControls()
 	top := container.NewVBox(
@@ -167,7 +170,7 @@ func (l *libraryUI) panel() fyne.CanvasObject {
 		l.search,
 		l.addFolder,
 	)
-	bottom := container.NewVBox(l.rootsLabel, l.message, l.scanButton, container.NewGridWithColumns(2, play, appendOne))
+	bottom := container.NewVBox(l.rootsLabel, l.message, l.scanButton, container.NewGridWithColumns(2, play, appendSelected))
 	l.content = container.NewBorder(top, bottom, nil, nil, container.NewStack(l.list, l.emptyHelp))
 	return l.content
 }
@@ -201,27 +204,31 @@ func (l *libraryUI) optionItems() []*fyne.MenuItem {
 		sort,
 		sidebarAction(t("Gefundene Titel zur Warteschlange"), len(l.filtered) > 0, func() { l.add(l.filtered, false) }),
 	}
-	if l.selection >= 0 && l.selection < len(l.filtered) && l.playlistItems != nil {
-		items = append(items, l.playlistMenu(l.filtered[l.selection].Path))
+	if tracks := l.selectedTracks(); len(tracks) > 0 && l.playlistItems != nil {
+		items = append(items, l.playlistMenu(tracks))
 	}
 	return items
 }
 
-func (l *libraryUI) playlistMenu(path string) *fyne.MenuItem {
+func (l *libraryUI) playlistMenu(tracks []medialib.Track) *fyne.MenuItem {
 	label := l.tr("Zu Playlist hinzufügen")
 	item := fyne.NewMenuItem(label, nil)
-	item.ChildMenu = fyne.NewMenu(label, l.playlistItems(path)...)
+	item.ChildMenu = fyne.NewMenu(label, l.playlistItems(libraryTrackPaths(tracks))...)
 	return item
 }
 
 func (l *libraryUI) trackMenu(track medialib.Track) *fyne.Menu {
 	t := l.tr
+	tracks := l.selectedTracks()
+	if len(tracks) == 0 {
+		tracks = []medialib.Track{track}
+	}
 	items := []*fyne.MenuItem{
 		fyne.NewMenuItem(t("Abspielen"), func() { l.add([]medialib.Track{track}, true) }),
-		fyne.NewMenuItem(t("Zur Warteschlange"), func() { l.add([]medialib.Track{track}, false) }),
+		fyne.NewMenuItem(t("Zur Warteschlange"), func() { l.add(tracks, false) }),
 	}
 	if l.playlistItems != nil {
-		items = append(items, fyne.NewMenuItemSeparator(), l.playlistMenu(track.Path))
+		items = append(items, fyne.NewMenuItemSeparator(), l.playlistMenu(tracks))
 	}
 	return fyne.NewMenu(track.Title, items...)
 }
@@ -262,6 +269,17 @@ func (l *libraryUI) selected() (medialib.Track, bool) {
 		index = 0
 	}
 	return l.filtered[index], true
+}
+
+func (l *libraryUI) selectedTracks() []medialib.Track {
+	indices := l.list.indices()
+	tracks := make([]medialib.Track, 0, len(indices))
+	for _, i := range indices {
+		if i >= 0 && i < len(l.filtered) {
+			tracks = append(tracks, l.filtered[i])
+		}
+	}
+	return tracks
 }
 
 func (l *libraryUI) playResult() {
@@ -306,12 +324,16 @@ func (l *libraryUI) setStatus(message string) {
 	}
 }
 
-func (l *libraryUI) add(tracks []medialib.Track, play bool) {
+func libraryTrackPaths(tracks []medialib.Track) []string {
 	paths := make([]string, 0, len(tracks))
 	for _, track := range tracks {
 		paths = append(paths, track.Path)
 	}
-	count := l.queue.appendTracks(paths, play)
+	return paths
+}
+
+func (l *libraryUI) add(tracks []medialib.Track, play bool) {
+	count := l.queue.appendTracks(libraryTrackPaths(tracks), play)
 	l.setStatus(fmt.Sprintf(l.tr("%d Titel zur Warteschlange hinzugefügt."), count))
 }
 

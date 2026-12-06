@@ -77,7 +77,7 @@ func TestLibraryMenuSavesCapturedTrackWithoutChangingQueue(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.panel()
-	l.playlistItems = func(path string) []*fyne.MenuItem { return p.addTrackItems(path, l.setStatus) }
+	l.playlistItems = func(paths []string) []*fyne.MenuItem { return p.addTrackItems(paths, l.setStatus) }
 
 	menu := l.trackMenu(l.filtered[1])
 	add := menu.Items[len(menu.Items)-1].ChildMenu
@@ -99,5 +99,71 @@ func TestLibraryMenuSavesCapturedTrackWithoutChangingQueue(t *testing.T) {
 	}
 	if l.message.Text != "Bereits in „Favourites“ enthalten." {
 		t.Fatalf("wrong duplicate feedback: %q", l.message.Text)
+	}
+}
+
+func TestLibraryBulkActionsCaptureSelectionAndNeverDelete(t *testing.T) {
+	a := test.NewApp()
+	t.Cleanup(a.Quit)
+	win := a.NewWindow("library")
+	q := newTestQueue(win, a.Preferences(), player.New(), func(path string) error {
+		t.Errorf("bulk add unexpectedly loaded %q", path)
+		return nil
+	}, nil, i18n.Localizer{})
+	q.panel()
+	tr := func(text string) string { return text }
+	l := newLibrary(win, q, t.TempDir(), tr)
+	l.searchIndex = medialib.NewSearchIndex([]medialib.Track{
+		{Path: "alpha.mp3", Title: "Alpha"}, {Path: "beta.mp3", Title: "Beta"}, {Path: "gamma.mp3", Title: "Gamma"},
+	})
+	win.SetContent(l.panel())
+	win.Resize(fyne.NewSize(680, 600))
+	p := newSavedLists(win, q, tr)
+	if err := p.data.Save("Favourites", []string{"old.mp3", "alpha.mp3"}); err != nil {
+		t.Fatal(err)
+	}
+	p.panel()
+	l.playlistItems = func(paths []string) []*fyne.MenuItem { return p.addTrackItems(paths, l.setStatus) }
+
+	for i, mod := range []fyne.KeyModifier{0, fyne.KeyModifierControl} {
+		index := i * 2
+		row := newLibraryRow(l)
+		row.bind(index, l.filtered[index])
+		win.SetContent(row)
+		pos := fyne.NewPos(1, 1)
+		event := &desktop.MouseEvent{
+			PointEvent: fyne.PointEvent{
+				Position: pos, AbsolutePosition: a.Driver().AbsolutePositionForObject(row).Add(pos),
+			},
+			Button: desktop.MouseButtonPrimary, Modifier: mod,
+		}
+		row.MouseDown(event)
+		row.MouseUp(event)
+		if !l.list.isSelected(index) {
+			t.Fatalf("row %d not selected on release", index)
+		}
+		row.Tapped(&event.PointEvent)
+		if !l.list.isSelected(index) {
+			t.Fatalf("deferred tap toggled row %d off", index)
+		}
+	}
+
+	win.SetContent(l.content)
+	win.Canvas().Focus(l.list)
+	l.list.TypedKey(&fyne.KeyEvent{Name: fyne.KeyDelete})
+	if len(l.filtered) != 3 || !slices.Equal(l.list.indices(), []int{0, 2}) {
+		t.Fatal("Delete changed the library")
+	}
+	menu := l.trackMenu(l.filtered[2])
+	l.search.SetText("Beta")
+	menu.Items[1].Action()
+	if !slices.Equal(q.data.Tracks, []string{"alpha.mp3", "gamma.mp3"}) {
+		t.Fatalf("queue = %v", q.data.Tracks)
+	}
+	add := menu.Items[len(menu.Items)-1].ChildMenu
+	add.Items[len(add.Items)-1].Action()
+	tracks, _ := p.data.Tracks("Favourites")
+	if !slices.Equal(tracks, []string{"old.mp3", "alpha.mp3", "gamma.mp3"}) {
+		t.Fatalf("playlist = %v", tracks)
 	}
 }
