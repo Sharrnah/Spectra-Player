@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <title>Spectra Player</title>
+  <defs>
+    <linearGradient id="case" x1="0" x2="1" y1="0" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#172637"/>
+      <stop offset=".54" stop-color="#0d1728"/>
+      <stop offset="1" stop-color="#17122b"/>
+    </linearGradient>
+    <linearGradient id="wave" x1="105" x2="410" y1="256" y2="256" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#52f3da"/>
+      <stop offset=".43" stop-color="#76dfff"/>
+      <stop offset=".70" stop-color="#a8adff"/>
+      <stop offset="1" stop-color="#e6a3ff"/>
+    </linearGradient>
+    <linearGradient id="edge" x1="0" x2="1" y1="0" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#49657a"/>
+      <stop offset=".55" stop-color="#25324d"/>
+      <stop offset="1" stop-color="#4c3a69"/>
+    </linearGradient>
+    <path id="signal" d="M104 271h42c10 0 17-5 21-14l26-59c4-9 12-9 15 0l38 133c3 11 12 11 16 0l39-133c3-10 12-10 16-1l26 60c4 9 11 14 21 14h44"/>
+  </defs>
+  <rect x="16" y="16" width="480" height="480" rx="111" fill="#060c16"/>
+  <rect x="22" y="22" width="468" height="468" rx="105" fill="url(#case)" stroke="url(#edge)" stroke-width="8"/>
+  <use href="#signal" xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="#signal" fill="none" stroke="#6978de" stroke-opacity=".14" stroke-width="62" stroke-linecap="round" stroke-linejoin="round"/>
+  <use href="#signal" xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="#signal" fill="none" stroke="url(#wave)" stroke-width="34" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

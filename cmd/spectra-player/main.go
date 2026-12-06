@@ -1,0 +1,534 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"path/filepath"
+	"sync/atomic"
+	"time"
+
+	"example.local/spectra-player/internal/i18n"
+	"example.local/spectra-player/internal/lyrics"
+	"example.local/spectra-player/internal/medialib"
+	"example.local/spectra-player/internal/nativevisual"
+	"example.local/spectra-player/internal/player"
+	"example.local/spectra-player/internal/resume"
+	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/app"
+	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/dialog"
+	"fyne.io/fyne/v2/theme"
+	"fyne.io/fyne/v2/widget"
+	"github.com/gopxl/beep/v2/speaker"
+)
+
+func main() {
+	packPath := flag.String("pack", "", "Open a local Spectra ZIP or pack folder on startup")
+	language := flag.String("lang", "", "Choose de, en, ja, ko, zh-Hans or zh-Hant for this launch")
+	libraryRoot := flag.String("library", "", "Add a local music folder to the library on startup")
+	flag.Parse()
+
+	a := app.NewWithID("local.spectraplayer.desktop")
+	a.SetIcon(appIcon)
+	currentLanguage := a.Preferences().StringWithFallback("language", i18n.Detect())
+	if *language != "" {
+		currentLanguage = *language
+	}
+	loc := i18n.New(currentLanguage)
+	tr := loc.T
+	a.Settings().SetTheme(theme.DarkTheme())
+	win := a.NewWindow("Spectra Player")
+	win.SetMaster()
+	engine := player.New()
+	defer engine.Close()
+	var renderer *nativevisual.Renderer
+	var systemMedia mediaUI
+
+	done := make(chan struct{})
+	menuLanguage := func(code string) {
+		if code == loc.Language {
+			return
+		}
+		a.Preferences().SetString("language", code)
+		dialog.ShowInformation(tr("Sprache"), tr("Die neue Sprache wird beim nächsten Start verwendet."), win)
+	}
+	const bookmarkKey = "playback-bookmark-v1"
+	prefs := a.Preferences()
+	savedBookmark := resume.Decode(prefs.String(bookmarkKey))
+	pendingBookmark := savedBookmark
+	var lastCheckpoint time.Time
+	savePosition := func(state player.Snapshot) {
+		if state.Path == "" {
+			return // Closing the app without starting playback must not erase the bookmark.
+		}
+		b := resume.Capture(state.Path, state.Position, state.Duration, state.Finished || state.Error != "")
+		if b != savedBookmark {
+			if b.Path == "" {
+				prefs.RemoveValue(bookmarkKey)
+			} else if data, err := json.Marshal(b); err == nil {
+				prefs.SetString(bookmarkKey, string(data))
+			}
+			savedBookmark = b
+		}
+		lastCheckpoint = time.Now()
+	}
+
+	started := false
+	load := func(path string) error {
+		if !started {
+			if err := speaker.Init(player.Rate, player.Rate.N(45*time.Millisecond)); err != nil {
+				return audioOutputError{fmt.Errorf("%s: %w", tr("Audioausgabe konnte nicht gestartet werden"), err)}
+			}
+			started = true
+			speaker.Play(engine)
+		}
+		if err := engine.LoadFrom(path, pendingBookmark.At(path)); err != nil {
+			return err
+		}
+		pendingBookmark = resume.Bookmark{}
+		savePosition(engine.Snapshot())
+		return nil
+	}
+	dialogs := &errorDialogs{window: win, tr: tr}
+	queue := newQueue(win, a.Preferences(), engine, load, done, loc, dialogs)
+	queue.labels = newTrackLabels(done, medialib.Metadata)
+
+	effects := newEffects(win, a.Preferences(), tr, done, dialogs)
+	visuals := newVisualOutput(a, tr)
+	visualNotice := widget.NewLabel("")
+	visualNotice.Truncation = fyne.TextTruncateEllipsis
+	visualNotice.Hide()
+	effects.onSelect = visualNotice.Hide
+
+	nowPlaying := newNowPlaying(tr("Datei öffnen oder hierher ziehen"))
+	progress := widget.NewLabel("0:00 / –")
+	audioNotice := widget.NewLabel("")
+	audioNotice.Truncation = fyne.TextTruncateEllipsis
+	audioNotice.Hide()
+	seek := widget.NewSlider(0, 1)
+	seek.Step = .0005
+	seek.Disable()
+	seeking, updatingSeek := false, false
+	seekTo := func(position float64) {
+		queue.cancelAdvance()
+		if err := engine.Seek(position); err != nil {
+			dialog.ShowError(err, win)
+		} else {
+			savePosition(engine.Snapshot())
+		}
+	}
+	seek.OnChanged = func(float64) {
+		if !updatingSeek {
+			seeking = true
+		}
+	}
+	seek.OnChangeEnded = func(value float64) {
+		if updatingSeek {
+			return
+		}
+		seeking = false
+		seekTo(engine.Snapshot().Duration * value)
+	}
+
+	toggle := widget.NewButtonWithIcon(tr("Play"), theme.MediaPlayIcon(), queue.toggle)
+	previousTrack := widget.NewButtonWithIcon(tr("Zurück"), theme.MediaSkipPreviousIcon(), queue.previous)
+	nextTrack := widget.NewButtonWithIcon(tr("Weiter"), theme.MediaSkipNextIcon(), queue.next)
+	stopPlayback := func() {
+		queue.cancelAdvance()
+		if err := engine.Stop(); err != nil {
+			dialog.ShowError(err, win)
+		} else {
+			savePosition(engine.Snapshot())
+		}
+	}
+
+	volume := widget.NewSlider(0, 1)
+	volume.Step = .025
+	volume.SetValue(a.Preferences().FloatWithFallback("volume", .75))
+	engine.SetVolume(volume.Value)
+	volume.OnChanged = engine.SetVolume
+	volume.OnChangeEnded = func(value float64) { a.Preferences().SetFloat("volume", value) }
+	mix := widget.NewSlider(0, 2.5)
+	mix.Step = .05
+	mix.SetValue(a.Preferences().FloatWithFallback("reactivity", 1.25))
+	mixValue := widget.NewLabel(fmt.Sprintf("%.0f %%", mix.Value*100))
+	mix.OnChangeEnded = func(value float64) { a.Preferences().SetFloat("reactivity", value) }
+	mix.OnChanged = func(v float64) {
+		mixValue.SetText(fmt.Sprintf("%.0f %%", v*100))
+		if renderer != nil {
+			renderer.SetGain(v)
+		}
+	}
+	toggle.Importance = widget.HighImportance
+	// Keep adjacent controls in place when Play changes to the longer Pause label.
+	pauseSize := widget.NewButtonWithIcon(tr("Pause"), theme.MediaPauseIcon(), nil).MinSize()
+	playbackSize := toggle.MinSize().Max(pauseSize)
+	toggleSlot := container.NewGridWrap(playbackSize, toggle)
+	previousTrack.Importance, nextTrack.Importance = widget.LowImportance, widget.LowImportance
+	progress.SizeName = theme.SizeNameCaptionText
+	timeline := container.NewBorder(nil, nil, nil, progress, seek)
+	volumeControl := container.NewHBox(widget.NewLabel(tr("Lautstärke")),
+		container.NewGridWrap(fyne.NewSize(96, volume.MinSize().Height), volume))
+	transport := container.NewBorder(nil, nil, nil,
+		container.NewCenter(container.NewHBox(previousTrack, toggleSlot, nextTrack, widget.NewSeparator(), volumeControl)),
+		nowPlaying.content(),
+	)
+	bottom := container.NewVBox(widget.NewSeparator(), audioNotice, timeline, transport)
+	reactivityPanel := newUtilityPopup(win, tr("Reaktivität"), tr("Schließen"), container.NewVBox(
+		widget.NewLabel(tr("Wie stark die Visuals auf die Musik reagieren.")),
+		container.NewBorder(nil, nil, nil, mixValue, mix),
+	))
+	reactivity := reactivityPanel.Show
+	var openVisualMenu func(fyne.Position)
+	surface := newVisualContext(visuals.main.content, func(pos fyne.Position) { openVisualMenu(pos) })
+	visualPane := container.NewBorder(effects.content(), visualNotice, nil, nil, surface)
+	libraryDir := ""
+	if uri := a.Storage().RootURI(); uri != nil {
+		libraryDir = filepath.FromSlash(uri.Path())
+	}
+	musicLibrary := newLibrary(win, queue, libraryDir, tr)
+	saved := newSavedLists(win, queue, tr)
+	refreshTrackLabels := func() {
+		queue.list.Refresh()
+		saved.details.Refresh()
+		if e := saved.editor; e != nil {
+			e.list.Refresh()
+		}
+	}
+	musicLibrary.onCatalogChanged = func(index medialib.SearchIndex) {
+		queue.labels.useCatalog(index)
+		refreshTrackLabels()
+	}
+	saved.librarySearch = func(query string) []medialib.Track { return musicLibrary.searchIndex.Search(query) }
+	musicLibrary.playlistItems = func(path string) []*fyne.MenuItem {
+		return saved.addTrackItems(path, musicLibrary.setStatus)
+	}
+	lyricsView := newLyricsUI(engine, tr, seekTo, done, a.Preferences())
+	if libraryDir != "" {
+		lyricsView.provider = lyrics.NewLRCLIBWithCache(filepath.Join(libraryDir, "lyrics-cache", "lrclib-v1"))
+	}
+	libraryTab := container.NewTabItem(tr("Bibliothek"), musicLibrary.panel())
+	lyricsTab := container.NewTabItem(tr("Songtexte"), lyricsView.panel())
+	sidebar := container.NewAppTabs(
+		container.NewTabItem(tr("Warteschlange"), queue.panel()),
+		libraryTab,
+		container.NewTabItem(tr("Playlists"), saved.panel()),
+		lyricsTab,
+	)
+	layout := container.NewHSplit(visualPane, sidebar)
+	const splitPref = "visuals-main-split"
+	splitOffset := prefs.FloatWithFallback(splitPref, .65)
+	if splitOffset < 0 || splitOffset > 1 {
+		splitOffset = .65
+	}
+	layout.Offset = splitOffset
+	sidebar.OnSelected = func(tab *container.TabItem) {
+		lyricsView.setVisible(sidebar.Visible() && tab == lyricsTab)
+	}
+	seekRelative := func(seconds float64) {
+		state := engine.Snapshot()
+		if state.Duration > 0 {
+			seekTo(state.Position + seconds)
+		}
+	}
+	ctrl, alt := fyne.KeyModifierControl, fyne.KeyModifierAlt
+	lyricsView.caption = visuals.showLyrics
+	captions := fyne.NewMenuItem(tr("Songtext über Visuals"), nil)
+	captions.Checked = prefs.Bool("lyrics-overlay")
+	preview := fyne.NewMenuItem(tr("Nächste Songzeile im Overlay"), nil)
+	preview.Checked = prefs.Bool("lyrics-overlay-next")
+	showSidebar := command(tr("Seitenleiste anzeigen"), fyne.KeyB, ctrl|fyne.KeyModifierShift, nil)
+	showSidebar.Checked = true
+	var menu *fyne.MainMenu
+	setSidebarVisible := func(visible bool) {
+		if visible {
+			sidebar.Show()
+		} else {
+			sidebar.Hide()
+			win.Canvas().Unfocus()
+		}
+		showSidebar.Checked = visible
+		layout.Refresh()
+		lyricsView.setVisible(visible && sidebar.Selected() == lyricsTab)
+		menu.Refresh()
+	}
+	showSidebar.Action = func() { setSidebarVisible(!sidebar.Visible()) }
+	openVisualWindow := command(tr("Visuals-Fenster öffnen"), fyne.KeyF, ctrl|fyne.KeyModifierShift, visuals.openWindow)
+	rotationItem := effects.rotationMenu()
+	rotationScope := effects.rotationScopeMenu()
+	transitionItem := transitionMenu(win, prefs, tr, func(style nativevisual.Transition) {
+		if renderer != nil {
+			renderer.SetTransition(style)
+		}
+	})
+	quality := qualityMenu(win, prefs, tr, func(q nativevisual.Quality) {
+		if renderer != nil {
+			renderer.SetQuality(q)
+		}
+	})
+	reactivityItem := fyne.NewMenuItem(tr("Reaktivität"), reactivity)
+	resetLyrics := fyne.NewMenuItem(tr("Songtext-Position zurücksetzen"), visuals.resetLyricPlacement)
+	openVisualMenu = func(pos fyne.Position) {
+		next := nextEffect(effects.names, effects.selected, effects.rejected)
+		items := []*fyne.MenuItem{
+			openVisualWindow,
+			fyne.NewMenuItemSeparator(),
+			sidebarAction(tr("Effekt wählen"), !effects.pick.Disabled(), effects.chooseEffect),
+			sidebarAction(tr("Nächster Effekt"), next != "" && !effects.loading, func() { effects.selectEffect(next) }),
+			rotationItem, rotationScope, transitionItem, quality.item, reactivityItem,
+			fyne.NewMenuItemSeparator(),
+			sidebarAction(tr("Effekt-Packs"), !effects.loading, effects.showPacks),
+			sidebarAction(tr("Pack hinzufügen"), !effects.loading, effects.choosePack),
+			fyne.NewMenuItemSeparator(),
+			captions, preview, resetLyrics,
+		}
+		widget.ShowPopUpMenuAtPosition(fyne.NewMenu(tr("Visuals"), items...), win.Canvas(), pos)
+	}
+	menu = fyne.NewMainMenu(
+		fyne.NewMenu(tr("Datei"),
+			command(tr("Datei öffnen"), fyne.KeyO, ctrl, queue.chooseTrack),
+			command(tr("Bibliothek durchsuchen"), fyne.KeyF, ctrl, func() {
+				if !sidebar.Visible() {
+					setSidebarVisible(true)
+				}
+				sidebar.Select(libraryTab)
+				win.Canvas().Focus(musicLibrary.search)
+			}),
+			fyne.NewMenuItemSeparator(),
+			quitCommand(tr("Beenden"), ctrl, win.Close)),
+		fyne.NewMenu(tr("Wiedergabe"),
+			command(tr("Play / Pause"), fyne.KeySpace, 0, queue.toggle),
+			fyne.NewMenuItem(tr("Stop"), stopPlayback),
+			fyne.NewMenuItemSeparator(),
+			command(tr("Zurück"), fyne.KeyPageUp, ctrl, queue.previous),
+			command(tr("Nächster Titel"), fyne.KeyPageDown, ctrl, queue.next),
+			command(tr("10 Sekunden zurück"), fyne.KeyLeft, alt, func() { seekRelative(-10) }),
+			command(tr("10 Sekunden vor"), fyne.KeyRight, alt, func() { seekRelative(10) })),
+		fyne.NewMenu(tr("Visuals"),
+			showSidebar, openVisualWindow,
+			fyne.NewMenuItem(tr("Effekt-Packs"), effects.showPacks),
+			fyne.NewMenuItem(tr("Pack hinzufügen"), effects.choosePack),
+			reactivityItem,
+			captions, preview, resetLyrics,
+			fyne.NewMenuItemSeparator(),
+			rotationItem, rotationScope, transitionItem, quality.item),
+		languageMenu(loc, menuLanguage),
+	)
+	captions.Action = func() {
+		captions.Checked = !captions.Checked
+		lyricsView.setOverlay(captions.Checked)
+		menu.Refresh()
+	}
+	preview.Action = func() {
+		preview.Checked = !preview.Checked
+		lyricsView.setPreview(preview.Checked)
+		menu.Refresh()
+	}
+	win.SetMainMenu(menu)
+	lyricsView.setPreview(preview.Checked)
+	if captions.Checked {
+		lyricsView.setOverlay(true)
+	}
+	win.SetContent(container.NewPadded(container.NewBorder(nil, bottom, nil, nil, layout)))
+	geometry := restoreWindowSize(win, prefs, "main-window-size", fyne.NewSize(1180, 735))
+	win.SetOnDropped(func(_ fyne.Position, files []fyne.URI) {
+		if saved.acceptDropped(files) {
+			return
+		}
+		if win.Canvas().Overlays().Top() != nil {
+			return
+		}
+		go func() {
+			packs, paths := classifyDrop(files)
+			fyne.Do(func() {
+				select {
+				case <-queue.closed:
+					return
+				default:
+				}
+				if len(packs) > 0 {
+					effects.importDrop(packs)
+				}
+				if len(paths) > 0 {
+					queue.addInput(paths, true)
+				}
+			})
+		}()
+	})
+	win.Canvas().SetOnTypedKey(func(e *fyne.KeyEvent) {
+		if dialogs.handleKey(e) {
+			return
+		}
+		// Fyne advertises the menu shortcut but only dispatches modified keys as
+		// shortcuts. This fallback runs only when no text field or widget has focus.
+		if e.Name == fyne.KeySpace {
+			queue.toggle()
+		}
+	})
+
+	win.SetOnClosed(func() {
+		queue.cancelAdvance()
+		geometry.save(win)
+		if layout.Offset != splitOffset {
+			prefs.SetFloat(splitPref, layout.Offset)
+		}
+		visuals.closeWindow()
+		systemMedia.close()
+		lyricsView.stopLookup()
+		savePosition(engine.Snapshot())
+		close(done)
+		if renderer != nil {
+			renderer.Close()
+		}
+	})
+	win.Show()
+	systemMedia.stop, systemMedia.seek, systemMedia.volume = stopPlayback, seekTo, volume
+	systemMedia.open(win)
+	var err error
+	renderer, err = nativevisual.New(engine.Snapshot)
+	var frames <-chan nativevisual.Frame
+	var renderErrors <-chan error
+	if err != nil {
+		log.Printf("Visualizer initialization: %v", err)
+		visuals.showStatus(tr("Visualisierung nicht verfügbar (OpenGL 3.3 nötig)."))
+	} else {
+		frames, renderErrors = renderer.Frames(), renderer.Errors()
+		renderer.SetGain(mix.Value)
+		effects.renderer = renderer
+		renderer.SetTransition(preferredTransition(prefs))
+		renderer.SetQuality(preferredQuality(prefs))
+		effects.onStatus = visuals.showStatus
+	}
+
+	go func() {
+		timer := time.NewTicker(120 * time.Millisecond)
+		defer timer.Stop()
+		last := player.Snapshot{}
+		var queued atomic.Bool
+		var latestFrame atomic.Pointer[nativevisual.Frame]
+		for {
+			select {
+			case <-done:
+				return
+			case err := <-renderErrors:
+				fyne.Do(func() {
+					log.Printf("Visualizer: %v", err)
+					var qualityError *nativevisual.QualityError
+					if errors.As(err, &qualityError) {
+						if preferredQuality(prefs) == qualityError.Requested {
+							quality.choose(qualityError.Active)
+							visualNotice.SetText(tr("Auflösung nicht verfügbar. Die bisherige Auflösung bleibt aktiv."))
+							visualNotice.Show()
+						}
+						return
+					}
+					var effectError *nativevisual.EffectError
+					if errors.As(err, &effectError) {
+						if effects.rejectEffect(effectError.Pack, effectError.Requested, effectError.Active) {
+							message := tr("Effekt %q nicht verfügbar.")
+							if effectError.Active != "" {
+								message = tr("Effekt %q nicht verfügbar. Vorheriger Effekt läuft weiter.")
+							}
+							visualNotice.SetText(fmt.Sprintf(message, effectError.Requested))
+							visualNotice.Show()
+						}
+						return
+					}
+					visuals.showStatus(tr("Visualisierung nicht verfügbar."))
+				})
+			case next := <-frames:
+				latestFrame.Store(&next)
+				if queued.CompareAndSwap(false, true) {
+					fyne.Do(func() {
+						queued.Store(false)
+						next := latestFrame.Swap(nil)
+						if next != nil && effects.acceptFrame(next.Pack) {
+							visuals.showFrame(next.Image)
+						}
+					})
+				}
+			case <-timer.C:
+				fyne.Do(func() {
+					systemMedia.drain(queue)
+					if queue.labels.collect() {
+						refreshTrackLabels()
+					}
+					current := engine.Snapshot()
+					nowPlaying.trackChanged(current, done, engine.Snapshot, func(state player.Snapshot) {
+						systemMedia.publish(queue, state, nowPlaying.tags)
+					})
+					systemMedia.publish(queue, current, nowPlaying.tags)
+					previous := last
+					last = current
+					if (current.Playing && time.Since(lastCheckpoint) >= 5*time.Second) ||
+						(!current.Playing && (previous.Playing || current.Finished != previous.Finished)) {
+						savePosition(current)
+					}
+					queue.tick(current)
+					lyricsView.tick(current)
+					effects.tickRotation(time.Now(), current.Playing)
+					if current.Path != previous.Path {
+						if current.Path == "" {
+							progress.SetText("0:00 / –")
+						}
+						if current.Duration > 0 {
+							seek.Enable()
+						} else {
+							seek.Disable()
+						}
+					}
+					if current.Playing != previous.Playing || current.Path != previous.Path {
+						if current.Playing {
+							toggle.SetText(tr("Pause"))
+							toggle.SetIcon(theme.MediaPauseIcon())
+						} else {
+							toggle.SetText(tr("Play"))
+							toggle.SetIcon(theme.MediaPlayIcon())
+						}
+					}
+					if current.Duration > 0 && (current.Position != previous.Position || current.Duration != previous.Duration || current.Path != previous.Path) {
+						if !seeking {
+							updatingSeek = true
+							seek.SetValue(current.Position / current.Duration)
+							updatingSeek = false
+						}
+						progress.SetText(formatTime(current.Position) + " / " + formatTime(current.Duration))
+					}
+					if current.Error != previous.Error {
+						if current.Error != "" {
+							audioNotice.SetText(tr("Audiofehler:") + " " + current.Error)
+							audioNotice.Show()
+						} else {
+							audioNotice.Hide()
+						}
+					}
+				})
+			}
+		}
+	}()
+	effects.startup(*packPath)
+	if *libraryRoot != "" {
+		sidebar.Select(libraryTab)
+	}
+	musicLibrary.restoreCached(func() {
+		if *libraryRoot != "" {
+			musicLibrary.addRoot(*libraryRoot, true)
+		}
+	})
+	if flag.NArg() > 0 {
+		queue.addInput(flag.Args(), true)
+	}
+
+	a.Run()
+	if started {
+		speaker.Close()
+	}
+}
+
+func formatTime(value float64) string {
+	s := int(value)
+	return fmt.Sprintf("%d:%02d", s/60, s%60)
+}
