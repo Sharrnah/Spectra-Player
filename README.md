@@ -21,3 +21,5 @@ A desktop music player for Windows and Linux with audio-reactive shader visuals.
 ## Effect packs
 
 Spectra Player works with compatible **Spectra VJ by Esska** effect packs. The packs are separate downloads and are not included with the player. Get them from the [official Esska Spectra VJ page on BOOTH](https://esska.booth.pm/items/9274051).
+
+Extract the Esska Spectra VJ download first. From its `Packs` directory, load an individual pack ZIP or an extracted pack folder. The full Esska download is not itself a loadable pack.
