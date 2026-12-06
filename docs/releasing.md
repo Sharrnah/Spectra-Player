@@ -22,6 +22,7 @@ Release downloads are Windows x64, Linux x64 and Linux ARM64 ZIPs, plus
 or duplicate copies of the source. GitHub provides source archives for the tag.
 
 The Linux jobs use the same Debian 11/glibc 2.31 baseline on native x64 and
-ARM64 runners to avoid picking up the newer Ubuntu runner ABI. This targets
+ARM64 runners to avoid picking up the newer Ubuntu runner ABI. Build dependencies
+come from the signed Debian archive because Bullseye is end-of-life. This targets
 Steam Linux Runtime 3 (Sniper) compatibility; it does not substitute for
 testing on Steam Frame hardware.
