@@ -23,7 +23,7 @@ func TestVisualCornerMenuAndKeyboard(t *testing.T) {
 	win.Resize(fyne.NewSize(800, 600))
 
 	c := win.Canvas()
-	surface := content.(*visualContext)
+	surface := content
 	if surface.corner.face.Visible() {
 		t.Fatal("corner button should start hidden")
 	}

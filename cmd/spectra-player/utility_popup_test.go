@@ -80,3 +80,36 @@ func TestVisualContextUsesCanvasCoordinates(t *testing.T) {
 		t.Fatalf("context menu origin = %v", got)
 	}
 }
+
+func TestDetachedEffectPickerTargetsItsOwnCanvas(t *testing.T) {
+	a := test.NewApp()
+	t.Cleanup(a.Quit)
+	main := a.NewWindow("Player")
+	extra := a.NewWindow("Visuals")
+	main.SetContent(widget.NewLabel("Player"))
+	extra.SetContent(widget.NewLabel("Visuals"))
+	e := newTestEffects(main, a.Preferences(), func(s string) string { return s }, nil)
+	detached := fyne.Window(extra)
+	e.extraWindow = func() fyne.Window { return detached }
+	e.finishPack(spectrapack.Pack{Name: "Night", Effects: []spectrapack.Effect{
+		{Name: "Stars", Source: "red"}, {Name: "Moon", Source: "blue"},
+	}}, "night.zip", false)
+	e.chooseEffectIn(extra)
+	field, ok := extra.Canvas().Focused().(*dismissibleEntry)
+	if !ok || main.Canvas().Overlays().Top() != nil {
+		t.Fatal("effect search must open in the active visuals window, not the main player")
+	}
+	field.SetText("Moon")
+	field.TypedKey(&fyne.KeyEvent{Name: fyne.KeyReturn})
+	if e.selected != "Moon" || extra.Canvas().Overlays().Top() != nil {
+		t.Fatal("shared effect selection did not update from the detached visual settings")
+	}
+	if e.packNoticeWindow(extra) != extra {
+		t.Fatal("pack notices should use the originating window")
+	}
+	extra.Close()
+	detached = nil
+	if e.packNoticeWindow(extra) != main {
+		t.Fatal("pack notices must fall back to the main window after the detached one closes")
+	}
+}

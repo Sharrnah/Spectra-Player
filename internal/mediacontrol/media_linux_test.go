@@ -67,6 +67,8 @@ func TestMPRISRoundTrip(t *testing.T) {
 		{playerInterface + ".Seek", []any{int64(-400_000)}, Request{Command: SeekRelative, Micros: -400_000}},
 		{playerInterface + ".SetPosition", []any{dbus.ObjectPath(id), int64(3_000_000)}, Request{Command: SeekAbsolute, TrackID: id, Micros: 3_000_000}},
 		{propertiesInterface + ".Set", []any{playerInterface, "Volume", dbus.MakeVariant(-.2)}, Request{Command: SetVolume, Volume: 0}},
+		{propertiesInterface + ".Set", []any{playerInterface, "Volume", dbus.MakeVariant(1.25)}, Request{Command: SetVolume, Volume: 1.25}},
+		{propertiesInterface + ".Set", []any{playerInterface, "Volume", dbus.MakeVariant(3.0)}, Request{Command: SetVolume, Volume: 1.5}},
 	} {
 		if err := object.Call(test.method, 0, test.args...).Err; err != nil {
 			t.Fatalf("%s: %v", test.method, err)

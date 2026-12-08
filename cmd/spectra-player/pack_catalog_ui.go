@@ -24,30 +24,31 @@ func (e *effectsUI) setPackParticipation(path string, value bool) {
 	}
 }
 
-func (e *effectsUI) rotationScopeMenu() *fyne.MenuItem {
-	item := fyne.NewMenuItem(e.translate("Packs für Auto-Wechsel …"), e.showPacks)
-	return item
+func (e *effectsUI) rotationScopeMenu(window fyne.Window) *fyne.MenuItem {
+	return fyne.NewMenuItem(e.translate("Packs für Auto-Wechsel …"), func() { e.showPacksIn(window) })
 }
 
-func (e *effectsUI) showPacks() {
-	if e.loading || e.window == nil {
+func (e *effectsUI) showPacks() { e.showPacksIn(e.window) }
+
+func (e *effectsUI) showPacksIn(window fyne.Window) {
+	if e.loading || window == nil {
 		return
 	}
 	if len(e.catalog.Packs) == 0 {
-		e.choosePack()
+		e.choosePackIn(window)
 		return
 	}
 	var popup *widget.PopUp
 	rows := container.NewVBox()
 	scroll := container.NewVScroll(rows)
-	canvasSize := e.window.Canvas().Size()
+	canvasSize := window.Canvas().Size()
 	width := min(float32(540), max(float32(305), canvasSize.Width-84))
 	// Start at the viewport minimum; fill it from the measured rows once
 	// the surrounding controls have contributed their true minimum size.
 	scroll.SetMinSize(fyne.NewSize(width, 0))
 	add := widget.NewButtonWithIcon(e.translate("Pack hinzufügen"), theme.ContentAddIcon(), func() {
 		popup.Hide()
-		e.choosePack()
+		e.choosePackIn(window)
 	})
 	mix := widget.NewCheck(e.translate("Zwischen ausgewählten Packs wechseln"), nil)
 	mix.SetChecked(e.catalog.Mix)
@@ -107,7 +108,7 @@ func (e *effectsUI) showPacks() {
 			activate := widget.NewButtonWithIcon(fitPackRow(name, context, budget), icon, func() {
 				popup.Hide()
 				if packPathKey(path) != packPathKey(e.activePath) || pack.unavailable {
-					e.loadPack(path, false, false)
+					e.enqueuePacks(packLoad{path: path, source: window})
 				}
 			})
 			activate.Alignment = widget.ButtonAlignLeading
@@ -137,7 +138,7 @@ func (e *effectsUI) showPacks() {
 			}
 		}
 		chrome := popup.MinSize().Height - scroll.MinSize().Height
-		height := packListHeight(rows.MinSize().Height, e.window.Canvas().Size().Height, chrome)
+		height := packListHeight(rows.MinSize().Height, window.Canvas().Size().Height, chrome)
 		scroll.SetMinSize(fyne.NewSize(width, height))
 		rows.Refresh()
 		popup.Refresh()
@@ -146,7 +147,7 @@ func (e *effectsUI) showPacks() {
 		e.setMix(value)
 		refresh()
 	}
-	popup = newUtilityPopup(e.window, e.translate("Effekt-Packs"), e.translate("Schließen"),
+	popup = newUtilityPopup(window, e.translate("Effekt-Packs"), e.translate("Schließen"),
 		container.NewBorder(container.NewVBox(mix, help), container.NewCenter(add), nil, nil, scroll))
 	refresh()
 	popup.Show()

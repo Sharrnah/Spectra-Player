@@ -15,11 +15,30 @@ A desktop music player for Windows and Linux with audio-reactive shader visuals.
 ## What you can do
 
 - Play local music, including MP3 and FLAC, and organize it with a library, playlists, and a play queue.
+- Drop audio or video files onto the player to play the first supported file immediately without replacing your queue.
+- Turn up quiet recordings to 150%. Above 100%, loud peaks can distort.
 - Follow synced lyrics in the sidebar or over the visuals, when available.
-- Open a separate visuals window, switch effects automatically, and adjust shader resolution for your GPU.
+- Open a separate visuals window, switch effects automatically, and adjust shader resolution for your GPU. Use **Visuals > Open visuals fullscreen** or the separate window's **...** menu. **F11** toggles fullscreen there.
 
 ## Effect packs
 
 Spectra Player works with compatible **Spectra VJ by Esska** effect packs. The packs are separate downloads and are not included with the player. Get them from the [official Esska Spectra VJ page on BOOTH](https://esska.booth.pm/items/9274051).
 
 Extract the Esska Spectra VJ download first. From its `Packs` directory, load an individual pack ZIP or an extracted pack folder. The full Esska download is not itself a loadable pack.
+
+### Play local videos
+
+The regular Spectra Player ZIP already includes the video decoder. Download
+and extract just that one ZIP, then start the player. There is nothing else
+to download or install, and no PATH setup. Open or drop a local MP4, M4V,
+MOV, MKV or WebM as you would a song. Codec support depends on the bundled
+decoder; see the [video build notes](docs/video-tools.md) for source and licensing.
+
+Video appears by default. Choose **Switch to shaders** in **Visuals** to
+show music-reactive effects instead without interrupting playback. The
+separate Visuals window mirrors the same picture and soundtrack.
+
+Choose an audio track or text subtitles from **Visuals** when the file
+offers them. A same-name `.srt` beside the video also appears in the subtitle
+menu. Image-based subtitle tracks are not supported. Shader settings return
+when you switch back to shaders. Video renders up to 720p at 24 fps.

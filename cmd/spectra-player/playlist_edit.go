@@ -265,13 +265,13 @@ func (e *playlistEditor) chooseFile() {
 	d.SetTitleText(t("Audiodatei zur Playlist hinzufügen"))
 	d.SetConfirmText(t("Hinzufügen"))
 	d.SetDismissText(t("Abbrechen"))
-	d.SetFilter(storage.NewExtensionFileFilter(extensions(playlist.AudioExtensions)))
+	d.SetFilter(storage.NewExtensionFileFilter(extensions(playlist.MediaExtensions)))
 	showFileDialog(d, e.owner.win, e.owner.queue.prefs, pickAudio)
 }
 
 func playlistFilePath(uri fyne.URI) (string, bool) {
 	path, err := localFile(uri)
-	if err != nil || !playlist.AudioPath(path) {
+	if err != nil || !playlist.MediaPath(path) {
 		return "", false
 	}
 	path, err = filepath.Abs(path)

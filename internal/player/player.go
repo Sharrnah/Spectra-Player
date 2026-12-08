@@ -10,6 +10,8 @@ import (
 	"sync"
 
 	"example.local/spectra-player/internal/audiolink"
+	"example.local/spectra-player/internal/playbackvolume"
+	"example.local/spectra-player/internal/videomedia"
 
 	"github.com/gopxl/beep/v2"
 	"github.com/gopxl/beep/v2/flac"
@@ -21,7 +23,9 @@ import (
 const Rate = beep.SampleRate(48000)
 
 type Snapshot struct {
-	AudioLink        audiolink.Frame `json:"-"`
+	Video            *videomedia.Source `json:"-"`
+	AudioTrack       int                `json:"-"`
+	AudioLink        audiolink.Frame    `json:"-"`
 	Path             string
 	ClockRevision    uint64  `json:"-"`
 	AnalysisRevision uint64  `json:"-"`
@@ -36,6 +40,8 @@ type Snapshot struct {
 }
 
 type Engine struct {
+	video                           *videomedia.Source
+	audioTrack                      int
 	mu                              sync.Mutex
 	doc                             beep.StreamSeekCloser
 	stream                          beep.Streamer
@@ -49,7 +55,7 @@ type Engine struct {
 	analysis                        analyzer
 }
 
-func New() *Engine { return &Engine{volume: 0.75, analysis: newAnalyzer()} }
+func New() *Engine { return &Engine{volume: playbackvolume.Default, analysis: newAnalyzer()} }
 
 func decode(file io.ReadSeekCloser, extension string) (beep.StreamSeekCloser, beep.Format, error) {
 	var doc beep.StreamSeekCloser
@@ -83,13 +89,27 @@ func (e *Engine) Load(path string) error { return e.LoadFrom(path, 0) }
 // LoadFrom sets a valid starting offset before the audio output can read the track.
 // If the file changed or its decoder cannot seek, play it from the start.
 func (e *Engine) LoadFrom(path string, seconds float64) error {
-	file, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	doc, format, err := decode(file, filepath.Ext(path))
-	if err != nil {
-		return err
+	var doc beep.StreamSeekCloser
+	var format beep.Format
+	var video *videomedia.Source
+	audioTrack := -1
+	var err error
+	if videomedia.Supports(path) {
+		video, err = videomedia.Open(path)
+		if err != nil {
+			return err
+		}
+		audioTrack = video.DefaultAudioTrack()
+		doc, format = video.Audio(), beep.Format{SampleRate: videomedia.Rate, NumChannels: 2, Precision: 2}
+	} else {
+		file, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		doc, format, err = decode(file, filepath.Ext(path))
+		if err != nil {
+			return err
+		}
 	}
 	var startedAt int
 	if duration := float64(doc.Len()) / float64(format.SampleRate); seconds > 0 && seconds < duration-2 {
@@ -106,7 +126,7 @@ func (e *Engine) LoadFrom(path string, seconds float64) error {
 	if e.doc != nil {
 		_ = e.doc.Close()
 	}
-	e.doc, e.sourceRate, e.path = doc, format.SampleRate, path
+	e.doc, e.sourceRate, e.path, e.video, e.audioTrack = doc, format.SampleRate, path, video, audioTrack
 	// Track position is local to this file. The visual sample clock and
 	// analyzer belong to the continuous output, including across track changes.
 	e.frames, e.playing, e.finished, e.err = int64(startedAt)*int64(Rate)/int64(format.SampleRate), true, false, ""
@@ -176,10 +196,41 @@ func (e *Engine) seekLocked(seconds float64, resetAnalysis bool) error {
 	return nil
 }
 
+// SetVideoAudioTrack replaces only the soundtrack. The audio and video
+// timelines share the number of frames actually consumed; opening a new
+// audio decoder at that position must not invalidate the video timeline.
+func (e *Engine) SetVideoAudioTrack(src *videomedia.Source, index int) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if src == nil || src != e.video {
+		return fmt.Errorf("video is no longer active")
+	}
+	if index == e.audioTrack {
+		return nil
+	}
+	doc, err := src.AudioForTrack(index)
+	if err != nil {
+		return err
+	}
+	if err = doc.Seek(int(e.frames)); err != nil {
+		_ = doc.Close()
+		return err
+	}
+	_ = e.doc.Close() // Cancels the old pipe and discards any prefetched samples.
+	e.doc, e.audioTrack = doc, index
+	if e.err != "" {
+		e.finished, e.err = false, ""
+	}
+	e.analysis = newAnalyzer()
+	e.analysisRevision++
+	e.resetStream()
+	return nil
+}
+
 func (e *Engine) SetVolume(v float64) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.volume = min(max(v, 0), 1)
+	e.volume = playbackvolume.Clamp(v)
 }
 
 func (e *Engine) Snapshot() Snapshot {
@@ -198,7 +249,7 @@ func (e *Engine) Snapshot() Snapshot {
 		position = min(position, duration)
 	}
 	return Snapshot{
-		Path: e.path, Title: filepath.Base(e.path), Position: position, Duration: duration,
+		Video: e.video, AudioTrack: e.audioTrack, Path: e.path, Title: filepath.Base(e.path), Position: position, Duration: duration,
 		Playing: e.playing, Finished: e.finished, Error: e.err,
 		ClockRevision: e.clockRevision, AnalysisRevision: e.analysisRevision,
 		VisualTime: float64(e.visualFrames) / float64(Rate), Features: e.analysis.levels, AudioLink: e.analysis.audioLink.Frame,
@@ -218,11 +269,12 @@ func (e *Engine) Stream(samples [][2]float64) (int, bool) {
 	e.frames += int64(n)
 	e.visualFrames += int64(n)
 	for i := 0; i < n; i++ {
-		samples[i][0] *= e.volume
-		samples[i][1] *= e.volume
+		// Keep the samples valid for the PCM sink without changing the visual analyzer upstream.
+		samples[i][0] = min(max(samples[i][0]*e.volume, -1), 1)
+		samples[i][1] = min(max(samples[i][1]*e.volume, -1), 1)
 	}
 	clear(samples[n:])
-	if !ok || n == 0 {
+	if !ok || (n == 0 && e.video == nil) {
 		e.playing, e.finished = false, true
 		if err := e.stream.Err(); err != nil {
 			e.err = err.Error()
@@ -239,5 +291,12 @@ func (e *Engine) Close() {
 	if e.doc != nil {
 		_ = e.doc.Close()
 	}
-	e.doc, e.stream, e.playing = nil, nil, false
+	e.doc, e.stream, e.video, e.playing = nil, nil, nil, false
+}
+
+// MediaPosition is the shared audio/video presentation clock, in seconds.
+func (e *Engine) MediaPosition() float64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return float64(e.frames) / float64(Rate)
 }

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -137,5 +138,22 @@ func TestCandidatesHaveFiniteOrder(t *testing.T) {
 	}
 	if len(seen) != 3 || q.Current != 0 {
 		t.Fatal("shuffle candidate selection is incomplete or changes active track", seen)
+	}
+}
+
+func TestInsertAfterCurrentPreservesOccurrencesAndShuffleHistory(t *testing.T) {
+	q := New()
+	q.Append([]string{"one.mp3", "two.mp3", "three.mp3", "four.mp3"})
+	q.SetShuffle(true)
+	q.Activate(3, false)
+	q.Activate(1, false)
+	q.Activate(0, false)
+	start, added := q.InsertAfterCurrent([]string{"two.mp3", "dropped.mp3", "./dropped.mp3"})
+	want := []string{"one.mp3", "two.mp3", "dropped.mp3", "two.mp3", "three.mp3", "four.mp3"}
+	if start != 1 || added != 2 || q.Current != 0 || !slices.Equal(q.Tracks, want) {
+		t.Fatalf("start %d added %d current %d tracks %q", start, added, q.Current, q.Tracks)
+	}
+	if got := q.PreviousCandidates(); !slices.Equal(got, []int{3, 5}) {
+		t.Fatalf("history changed: %v", got)
 	}
 }

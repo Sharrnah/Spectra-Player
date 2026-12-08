@@ -10,6 +10,13 @@ on:
       - '.github/workflows/release.yml'
       - 'scripts/build-release.sh'
       - 'scripts/build-linux-arm64.sh'
+      - 'scripts/build-video-tools.sh'
+      - 'scripts/test-video-tools.sh'
+      - 'internal/videomedia/**'
+      - 'internal/player/**'
+      - 'cmd/spectra-player/**'
+      - 'go.mod'
+      - 'go.sum'
   workflow_dispatch:
 
 permissions:
@@ -24,7 +31,7 @@ jobs:
     if: github.event_name != 'push' || !github.event.deleted
     name: Build ${{ matrix.target }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -49,7 +56,7 @@ jobs:
           msystem: UCRT64
           path-type: inherit
           update: true
-          install: mingw-w64-ucrt-x86_64-gcc zip
+          install: mingw-w64-ucrt-x86_64-gcc curl gnupg make xz zip
       - if: runner.os == 'Windows'
         name: Test and package Windows
         shell: msys2 {0}
@@ -73,7 +80,7 @@ jobs:
                 > /etc/apt/sources.list
               apt-get -o Acquire::Retries=3 update
               apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
-                ca-certificates build-essential pkg-config zip \
+                ca-certificates build-essential curl gpg pkg-config xz-utils zip \
                 libgl1-mesa-dev xorg-dev libasound2-dev
               export PATH="/opt/go/bin:$PATH"
               bash scripts/build-release.sh "$TARGET"
@@ -98,7 +105,7 @@ jobs:
         with:
           path: release
           merge-multiple: true
-      - name: Publish all three ZIPs and checksums
+      - name: Publish platform ZIPs, decoder source and checksums
         shell: bash
         working-directory: release
         env:
@@ -108,6 +115,7 @@ jobs:
             Spectra-Player-Windows-x64.zip
             Spectra-Player-Linux-x64.zip
             Spectra-Player-Linux-ARM64.zip
+            Spectra-Player-FFmpeg-Source.zip
           )
           sha256sum "${assets[@]}" > SHA256SUMS.txt
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \

@@ -16,11 +16,13 @@ import (
 // This single hover target covers both the artwork and its corner control.
 type visualContext struct {
 	widget.BaseWidget
-	content fyne.CanvasObject
-	show    func(fyne.Position)
-	corner  *visualCorner
-	hovered bool
-	focused bool
+	content     fyne.CanvasObject
+	show        func(fyne.Position)
+	onKey       func(*fyne.KeyEvent)
+	onDoubleTap func()
+	corner      *visualCorner
+	hovered     bool
+	focused     bool
 }
 
 func newVisualContext(content fyne.CanvasObject, show func(fyne.Position)) *visualContext {
@@ -35,6 +37,12 @@ func (v *visualContext) CreateRenderer() fyne.WidgetRenderer {
 
 func (v *visualContext) TappedSecondary(event *fyne.PointEvent) {
 	v.show(event.AbsolutePosition)
+}
+
+func (v *visualContext) DoubleTapped(*fyne.PointEvent) {
+	if v.onDoubleTap != nil {
+		v.onDoubleTap()
+	}
 }
 
 func (v *visualContext) updateCorner() {
@@ -75,8 +83,10 @@ func (v *visualContext) FocusLost() {
 }
 func (*visualContext) TypedRune(rune) {}
 func (v *visualContext) TypedKey(event *fyne.KeyEvent) {
-	if v.corner != nil && (event.Name == fyne.KeyReturn || event.Name == fyne.KeySpace) {
+	if v.corner != nil && (event.Name == fyne.KeyReturn || event.Name == fyne.KeyEnter || event.Name == fyne.KeySpace) {
 		v.corner.open()
+	} else if v.onKey != nil {
+		v.onKey(event)
 	}
 }
 
@@ -108,7 +118,7 @@ func (v *visualCorner) Cursor() desktop.Cursor {
 
 // Pointer hover reveals the menu button, while Tab can reveal and open it
 // without a mouse. Secondary tap opens the same menu directly.
-func newVisualControls(window fyne.Window, content fyne.CanvasObject, menu func() *fyne.Menu) fyne.CanvasObject {
+func newVisualControls(window fyne.Window, content fyne.CanvasObject, menu func() *fyne.Menu) *visualContext {
 	c := window.Canvas()
 	back := canvas.NewRectangle(color.NRGBA{R: 8, G: 9, B: 16, A: 210})
 	back.CornerRadius = theme.Padding() * 2
