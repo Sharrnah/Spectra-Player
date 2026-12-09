@@ -67,24 +67,32 @@ func (v *visualView) showStatus(message string) {
 	v.info.Show()
 }
 
-// visualOutput fans out immutable images from the one renderer. Both canvases
-// use their own Fyne image object, but no second shader or audio clock.
+type pictureTarget int
+
+const (
+	mainPicture pictureTarget = iota
+	detachedPicture
+)
+
+// visualOutput routes a shared shader image and a shared video image to
+// independent canvases. No second decoder, shader renderer, or audio clock.
 type visualOutput struct {
-	app          fyne.App
-	tr           func(string) string
-	main, extra  *visualView
-	window       fyne.Window
-	fullscreen   *visualFullscreen
-	contextMenu  func(fyne.Window, *fyne.MenuItem) *fyne.Menu
-	last         *image.RGBA
-	lastVideo    *videomedia.Frame
-	status       string
-	lyric, next  string
-	subtitle     string
-	videoCaption bool
-	videoMode    bool
-	detachedOnly bool
-	anchor       fyne.Position
+	app           fyne.App
+	tr            func(string) string
+	main, extra   *visualView
+	window        fyne.Window
+	fullscreen    *visualFullscreen
+	contextMenu   func(fyne.Window, *fyne.MenuItem) *fyne.Menu
+	windowChanged func()
+	last          *image.RGBA // Shader frame only.
+	lastVideo     *videomedia.Frame
+	status        string // Shader status only.
+	videoStatus   string
+	lyric, next   string
+	subtitle      string
+	videoModes    [2]bool // Main and detached share a source, not a picture choice.
+	detachedOnly  bool    // Suppresses duplicate video uploads while fullscreen.
+	anchor        fyne.Position
 }
 
 func newVisualOutput(app fyne.App, tr func(string) string) *visualOutput {
@@ -96,89 +104,145 @@ func newVisualOutput(app fyne.App, tr func(string) string) *visualOutput {
 }
 
 func (v *visualOutput) showStatus(message string) {
-	prior := v.lastVideo
-	v.last, v.lastVideo, v.status = nil, nil, message
-	if !v.detachedOnly {
+	v.last, v.status = nil, message
+	if !v.showsVideo(mainPicture) {
 		v.main.showStatus(message)
 	}
-	if v.extra != nil {
+	if v.extra != nil && !v.showsVideo(detachedPicture) {
+		v.extra.showStatus(message)
+	}
+}
+
+func (v *visualOutput) showFrame(next *image.RGBA) {
+	v.last = next
+	if !v.showsVideo(mainPicture) {
+		v.main.showFrame(next)
+	}
+	if v.extra != nil && !v.showsVideo(detachedPicture) {
+		v.extra.showFrame(next)
+	}
+}
+
+func (v *visualOutput) showVideoStatus(message string) {
+	prior := v.lastVideo
+	v.lastVideo, v.videoStatus = nil, message
+	if v.showsVideo(mainPicture) && !v.detachedOnly {
+		v.main.showStatus(message)
+	}
+	if v.extra != nil && v.showsVideo(detachedPicture) {
 		v.extra.showStatus(message)
 	}
 	prior.Release()
 }
 
-func (v *visualOutput) showFrame(next *image.RGBA) {
-	v.replaceFrame(next, nil)
-}
-
+// Fyne uploads on the UI thread. Release only after every canvas has
+// detached from the old video frame, so decode cannot overwrite it.
 func (v *visualOutput) presentVideoFrame(next *videomedia.Frame) {
-	v.replaceFrame(next.Image, next)
-}
-
-// Fyne uploads on the UI thread. Release only after the active canvas objects
-// point to the replacement, so decode cannot overwrite an image during upload.
-func (v *visualOutput) replaceFrame(next *image.RGBA, video *videomedia.Frame) {
-	if useWindowMaximize && v.videoMode && v.fullscreen != nil {
-		// The native title-bar button can change the state without an F11 action.
+	if useWindowMaximize && v.fullscreen != nil {
+		// Native title-bar actions may change state outside our F11 handler.
 		v.updateVideoDestination()
 	}
 	prior := v.lastVideo
-	v.last, v.lastVideo = next, video
-	if !v.detachedOnly {
-		v.main.showFrame(next)
+	v.lastVideo = next
+	if v.showsVideo(mainPicture) && !v.detachedOnly {
+		v.main.showFrame(next.Image)
 	}
-	if v.extra != nil {
-		v.extra.showFrame(next)
+	if v.extra != nil && v.showsVideo(detachedPicture) {
+		v.extra.showFrame(next.Image)
 	}
 	prior.Release()
 }
 
-func (v *visualOutput) setVideoMode(enabled bool) {
-	v.videoMode = enabled
-	v.updateVideoDestination()
+func (v *visualOutput) showsVideo(target pictureTarget) bool { return v.videoModes[target] }
+
+func (v *visualOutput) wantsVideo() bool {
+	return v.showsVideo(mainPicture) || v.extra != nil && v.showsVideo(detachedPicture)
 }
 
-// The fullscreen window owns video presentation. Fyne otherwise refreshes
-// two GL canvases and uploads the same texture twice for every frame, even
-// while the player is behind fullscreen. Windowed video and shaders are unchanged.
+func (v *visualOutput) wantsShaders() bool {
+	return !v.showsVideo(mainPicture) || v.extra != nil && !v.showsVideo(detachedPicture)
+}
+
+func (v *visualOutput) setVideoMode(target pictureTarget, enabled bool) {
+	v.videoModes[target] = enabled
+	wasDetachedOnly := v.detachedOnly
+	v.detachedOnly = v.onlyDetachedVideo()
+	if target == mainPicture || wasDetachedOnly != v.detachedOnly {
+		v.showPicture(v.main, mainPicture)
+	}
+	if target == detachedPicture && v.extra != nil {
+		v.showPicture(v.extra, detachedPicture)
+	}
+}
+
+func (v *visualOutput) resetVideoModes(enabled bool) {
+	v.videoModes = [2]bool{enabled, enabled}
+	v.refreshPictures()
+}
+
+func (v *visualOutput) refreshPictures() {
+	v.detachedOnly = v.onlyDetachedVideo()
+	v.showPicture(v.main, mainPicture)
+	if v.extra != nil {
+		v.showPicture(v.extra, detachedPicture)
+	}
+}
+
+// A fullscreen video window owns video uploads when both pictures are
+// videos. A shader intentionally selected in the main window stays live.
+func (v *visualOutput) onlyDetachedVideo() bool {
+	return v.showsVideo(mainPicture) && v.showsVideo(detachedPicture) &&
+		v.fullscreen != nil && v.fullscreen.active()
+}
+
 func (v *visualOutput) updateVideoDestination() {
-	detached := v.videoMode && v.fullscreen != nil && v.fullscreen.active()
-	if v.detachedOnly == detached {
-		return
+	detachedOnly := v.onlyDetachedVideo()
+	if v.detachedOnly != detachedOnly {
+		v.detachedOnly = detachedOnly
+		v.showPicture(v.main, mainPicture)
 	}
-	v.detachedOnly = detached
-	if detached {
-		v.main.showStatus(v.tr(detachedVideoStatus))
-	} else if v.last != nil {
-		v.main.showFrame(v.last)
-	} else {
-		v.main.showStatus(v.status)
+}
+
+func (v *visualOutput) showPicture(view *visualView, target pictureTarget) {
+	switch {
+	case target == mainPicture && v.detachedOnly:
+		view.showStatus(v.tr(detachedVideoStatus))
+	case v.showsVideo(target):
+		if v.lastVideo != nil {
+			view.showFrame(v.lastVideo.Image)
+		} else {
+			view.showStatus(v.videoStatus)
+		}
+	case v.last != nil:
+		view.showFrame(v.last)
+	default:
+		view.showStatus(v.status)
 	}
+	v.applyCaptions(view, target)
 }
 
 func (v *visualOutput) showLyrics(current, next string) {
 	v.lyric, v.next = current, next
-	v.applyCaptions(v.main)
-	if v.extra != nil {
-		v.applyCaptions(v.extra)
+	v.refreshCaptions()
+}
+
+func (v *visualOutput) showVideoSubtitle(text string) {
+	if v.subtitle != text {
+		v.subtitle = text
+		v.refreshCaptions()
 	}
 }
 
-// Video captions have independent content, selection and timing. They share
-// only the visual layout with lyrics, which are hidden in video mode.
-func (v *visualOutput) showVideoSubtitle(video bool, text string) {
-	if v.videoCaption == video && v.subtitle == text {
-		return
-	}
-	v.videoCaption, v.subtitle = video, text
-	v.applyCaptions(v.main)
+func (v *visualOutput) refreshCaptions() {
+	v.applyCaptions(v.main, mainPicture)
 	if v.extra != nil {
-		v.applyCaptions(v.extra)
+		v.applyCaptions(v.extra, detachedPicture)
 	}
 }
 
-func (v *visualOutput) applyCaptions(view *visualView) {
-	if v.videoCaption {
+// Subtitles follow the picture on each canvas; lyric timing is independent.
+func (v *visualOutput) applyCaptions(view *visualView, target pictureTarget) {
+	if v.showsVideo(target) {
 		view.caption.setText("", "")
 		view.subtitle.setText(v.subtitle, "")
 	} else {
@@ -319,13 +383,8 @@ func (v *visualOutput) openWindow() {
 	window := v.app.NewWindow(v.tr("Spectra Visuals"))
 	output := newVisualView()
 	v.window, v.extra = window, output
-	if v.last != nil {
-		output.showFrame(v.last)
-	} else {
-		output.showStatus(v.status)
-	}
 	v.configureLyricDrag(output.caption)
-	v.applyCaptions(output)
+	v.showPicture(output, detachedPicture)
 	fullscreen := &visualFullscreen{
 		window: window, tr: v.tr, onChange: v.updateVideoDestination,
 		nativeActive: nativeMaximized, nativeSet: setNativeMaximized,
@@ -349,6 +408,12 @@ func (v *visualOutput) openWindow() {
 		output.frame.Image = nil
 		v.window, v.extra, v.fullscreen = nil, nil, nil
 		v.updateVideoDestination()
+		if v.windowChanged != nil {
+			v.windowChanged()
+		}
 	})
 	window.Show()
+	if v.windowChanged != nil {
+		v.windowChanged()
+	}
 }

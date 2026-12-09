@@ -49,13 +49,15 @@ type Engine struct {
 	path                            string
 	frames, visualFrames            int64
 	clockRevision, analysisRevision uint64
-	volume                          float64
+	volume, videoVolume             float64
 	playing, finished               bool
 	err                             string
 	analysis                        analyzer
 }
 
-func New() *Engine { return &Engine{volume: playbackvolume.Default, analysis: newAnalyzer()} }
+func New() *Engine {
+	return &Engine{volume: playbackvolume.Default, videoVolume: playbackvolume.Default, analysis: newAnalyzer()}
+}
 
 func decode(file io.ReadSeekCloser, extension string) (beep.StreamSeekCloser, beep.Format, error) {
 	var doc beep.StreamSeekCloser
@@ -233,6 +235,12 @@ func (e *Engine) SetVolume(v float64) {
 	e.volume = playbackvolume.Clamp(v)
 }
 
+func (e *Engine) SetVideoVolume(v float64) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.videoVolume = playbackvolume.ClampVideo(v)
+}
+
 func (e *Engine) Snapshot() Snapshot {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -268,10 +276,18 @@ func (e *Engine) Stream(samples [][2]float64) (int, bool) {
 	e.analysis.push(samples[:n])
 	e.frames += int64(n)
 	e.visualFrames += int64(n)
-	for i := 0; i < n; i++ {
-		// Keep the samples valid for the PCM sink without changing the visual analyzer upstream.
-		samples[i][0] = min(max(samples[i][0]*e.volume, -1), 1)
-		samples[i][1] = min(max(samples[i][1]*e.volume, -1), 1)
+	// Keep the playback gain downstream of AudioLink.
+	gain := e.volume
+	if e.video != nil {
+		gain = e.videoVolume
+	}
+	if e.video != nil && gain > 1 {
+		boostVideoSamples(samples[:n], gain)
+	} else {
+		for i := 0; i < n; i++ {
+			samples[i][0] = min(max(samples[i][0]*gain, -1), 1)
+			samples[i][1] = min(max(samples[i][1]*gain, -1), 1)
+		}
 	}
 	clear(samples[n:])
 	if !ok || (n == 0 && e.video == nil) {

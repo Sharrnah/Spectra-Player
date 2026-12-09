@@ -58,7 +58,7 @@ func (v *videoSubtitles) showCue() {
 	if v.visible {
 		text = v.cues.At(v.position)
 	}
-	v.output.showVideoSubtitle(v.visible, text)
+	v.output.showVideoSubtitle(text)
 }
 
 func (v *videoSubtitles) refresh() {

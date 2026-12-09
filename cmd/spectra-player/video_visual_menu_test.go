@@ -177,10 +177,11 @@ func TestPlayerVisualsMenuOpensDetachedWindowInFullscreen(t *testing.T) {
 	main.Resize(fyne.NewSize(800, 450))
 	c := main.Canvas()
 	open, fullscreen := visualWindowItems(true, output.tr, fyne.KeyModifierControl, output.openWindow, output.openFullscreen)
-	main.SetContent(newVisualControls(main, output.main.content, func() *fyne.Menu {
+	surface := newVisualControls(main, output.main.content, func() *fyne.Menu {
 		return fyne.NewMenu("Visuals", open, fullscreen)
-	}))
-	test.TapSecondaryCanvas(c, fyne.NewPos(100, 100))
+	})
+	main.SetContent(surface)
+	surface.TappedSecondary(&fyne.PointEvent{AbsolutePosition: fyne.NewPos(100, 100)})
 	popup, ok := c.Focused().(*widget.PopUpMenu)
 	if !ok {
 		t.Fatal("player visuals context menu did not open")

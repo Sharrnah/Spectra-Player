@@ -39,6 +39,7 @@ type AudioTrack struct {
 	Index                  int
 	Language, Title, Codec string
 	Default                bool
+	channels               int
 }
 
 type SubtitleTrack struct {
@@ -89,7 +90,7 @@ func openWith(path string, findTools func() (toolPaths, error)) (*Source, error)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	args := []string{"-v", "error", "-show_entries", "format=duration:stream=index,codec_type,codec_name,width,height,display_aspect_ratio:stream_tags=language,title:stream_disposition=attached_pic,default,forced:stream_side_data=rotation", "-of", "json"}
+	args := []string{"-v", "error", "-show_entries", "format=duration:stream=index,codec_type,codec_name,channels,width,height,display_aspect_ratio:stream_tags=language,title:stream_disposition=attached_pic,default,forced:stream_side_data=rotation", "-of", "json"}
 	cmd := exec.CommandContext(ctx, tools.ffprobe, append(args, openInput(abs)...)...)
 	cmd.Dir = filepath.Dir(cmd.Path)
 	configureProcess(cmd)
@@ -118,6 +119,7 @@ func openWith(path string, findTools func() (toolPaths, error)) (*Source, error)
 			Index         int
 			Kind          string `json:"codec_type"`
 			Codec         string `json:"codec_name"`
+			Channels      int
 			Width, Height int
 			Aspect        string `json:"display_aspect_ratio"`
 			Disposition   struct {
@@ -146,7 +148,7 @@ func openWith(path string, findTools func() (toolPaths, error)) (*Source, error)
 			isDefault := st.Disposition.Default != 0
 			s.audioTracks = append(s.audioTracks, AudioTrack{
 				Index: st.Index, Language: st.Tags.Language, Title: st.Tags.Title, Codec: st.Codec,
-				Default: isDefault,
+				Default: isDefault, channels: st.Channels,
 			})
 			if s.audioIndex < 0 || !defaultFound && isDefault {
 				s.audioIndex, defaultFound = st.Index, isDefault

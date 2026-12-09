@@ -57,6 +57,7 @@ func main() {
 	}
 	const bookmarkKey = "playback-bookmark-v1"
 	prefs := a.Preferences()
+	volumeControl, volume, setVideoVolumeMode := newVolumeControl(prefs, tr("Lautstärke"), tr("Video-Lautstärke"), engine.SetVolume, engine.SetVideoVolume)
 	savedBookmark := resume.Decode(prefs.String(bookmarkKey))
 	pendingBookmark := savedBookmark
 	var lastCheckpoint time.Time
@@ -89,7 +90,9 @@ func main() {
 			return err
 		}
 		pendingBookmark = resume.Bookmark{}
-		savePosition(engine.Snapshot())
+		state := engine.Snapshot()
+		setVideoVolumeMode(state.Video != nil)
+		savePosition(state)
 		return nil
 	}
 	dialogs := &errorDialogs{window: win, tr: tr}
@@ -155,7 +158,6 @@ func main() {
 		}
 	}
 
-	volumeControl, volume := newVolumeControl(prefs, tr("Lautstärke"), engine.SetVolume)
 	reactivityGain := min(2.5, max(0, prefs.FloatWithFallback("reactivity", 1.25)))
 	toggle.Importance = widget.HighImportance
 	// Keep adjacent controls in place when Play changes to the longer Pause label.
@@ -285,13 +287,23 @@ func main() {
 			base = append(base, showSidebar)
 		}
 		if fullscreen == nil {
-			openWindow, openFullscreen := visualWindowItems(video.enabled, tr, ctrl, visuals.openWindow, visuals.openFullscreen)
+			openWindow, openFullscreen := visualWindowItems(visuals.showsVideo(detachedPicture), tr, ctrl, visuals.openWindow, visuals.openFullscreen)
 			base = append(base, openWindow, openFullscreen)
 		} else {
 			base = append(base, fullscreen)
 		}
+		target := mainPicture
+		if window == visuals.window {
+			target = detachedPicture
+		}
+		source := video.source
+		showingVideo := visuals.showsVideo(target)
 		state := engine.Snapshot()
-		return visualPlaybackItems(base, video.source != nil, video.enabled, tr, video.item.Action,
+		return visualPlaybackItems(base, source != nil, showingVideo, tr, func() {
+			if video.source == source {
+				video.choosePicture(target, !showingVideo)
+			}
+		},
 			func() *fyne.MenuItem {
 				if state.Video == nil || state.Video != video.source {
 					return nil
@@ -360,7 +372,8 @@ func main() {
 		menu.Refresh()
 	}
 	video.refreshMenu = func() {
-		subtitles.update(video.source, video.enabled, engine.MediaPosition())
+		subtitles.update(video.source, visuals.wantsVideo(), engine.MediaPosition())
+		refreshVisualMenu()
 	}
 	subtitles.refreshMenu = refreshVisualMenu
 	captions.Action = func() {
@@ -422,7 +435,7 @@ func main() {
 			prefs.SetFloat(splitPref, layout.Offset)
 		}
 		subtitles.stop()
-		video.stop()
+		video.close()
 		visuals.closeWindow()
 		systemMedia.close()
 		lyricsView.stopLookup()
@@ -448,11 +461,7 @@ func main() {
 		effects.renderer = renderer
 		renderer.SetTransition(preferredTransition(prefs))
 		renderer.SetQuality(preferredQuality(prefs))
-		effects.onStatus = func(s string) {
-			if !video.enabled {
-				visuals.showStatus(s)
-			}
-		}
+		effects.onStatus = visuals.showStatus
 	}
 
 	go func() {
@@ -489,9 +498,7 @@ func main() {
 						}
 						return
 					}
-					if !video.enabled {
-						visuals.showStatus(tr("Visualisierung nicht verfügbar."))
-					}
+					visuals.showStatus(tr("Visualisierung nicht verfügbar."))
 				})
 			case next := <-frames:
 				latestFrame.Store(&next)
@@ -499,7 +506,7 @@ func main() {
 					fyne.Do(func() {
 						queued.Store(false)
 						next := latestFrame.Swap(nil)
-						if !video.enabled && next != nil && effects.acceptFrame(next.Pack) {
+						if visuals.wantsShaders() && next != nil && effects.acceptFrame(next.Pack) {
 							visuals.showFrame(next.Image)
 						}
 					})
@@ -512,7 +519,7 @@ func main() {
 					}
 					current := engine.Snapshot()
 					video.update(current)
-					subtitles.update(video.source, video.enabled, current.Position)
+					subtitles.update(video.source, visuals.wantsVideo(), current.Position)
 					nowPlaying.trackChanged(current, done, engine.Snapshot, func(state player.Snapshot) {
 						systemMedia.publish(queue, state, nowPlaying.tags)
 					})

@@ -4,6 +4,7 @@ import (
 	"math"
 	"testing"
 
+	"example.local/spectra-player/internal/videomedia"
 	"github.com/gopxl/beep/v2"
 )
 
@@ -36,5 +37,34 @@ func TestPlaybackVolumeBoost(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestVideoGainIsSeparateAndLimitsPeaks(t *testing.T) {
+	e := New()
+	e.SetVolume(.5)
+	e.SetVideoVolume(99)
+	e.playing = true
+	input := [][2]float64{{.1, -.1}, {.9, -.45}}
+	e.stream = beep.StreamerFunc(func(samples [][2]float64) (int, bool) { return copy(samples, input), true })
+	output := make([][2]float64, len(input))
+	e.video = &videomedia.Source{}
+	e.Stream(output)
+	if output[0] != ([2]float64{.4, -.4}) {
+		t.Fatalf("quiet video at maximum should receive linear gain: %v", output[0])
+	}
+	if output[1][0] <= .9 || output[1][0] >= 1 || output[1][1] != -.5*output[1][0] {
+		t.Fatalf("loud peaks should be softly limited and preserve stereo balance: %v", output[1])
+	}
+	e.video = nil
+	e.Stream(output)
+	if output[0] != ([2]float64{.05, -.05}) || output[1] != ([2]float64{.45, -.225}) {
+		t.Fatalf("music gain changed after returning from video: %v", output)
+	}
+	e.video = &videomedia.Source{}
+	e.SetVideoVolume(0)
+	e.Stream(output)
+	if output[0] != ([2]float64{}) || output[1] != ([2]float64{}) {
+		t.Fatalf("muted video leaked audio: %v", output)
 	}
 }

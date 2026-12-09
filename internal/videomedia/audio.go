@@ -84,9 +84,19 @@ func (s *Source) decodeAudio(start, track int) *audioPipe {
 			return true
 		}
 	}
+	resample := "aresample=48000:async=1:first_pts=0"
+	for _, stream := range s.audioTracks {
+		if stream.Index == track && stream.channels == 1 {
+			// FFmpeg's default center-to-stereo matrix is -3 dB per
+			// channel. Match the music decoder's unity mono duplication.
+			// Leave true multichannel audio on FFmpeg's normal downmix.
+			resample += ":out_chlayout=stereo:rematrix_volume=1.4142135623730951"
+			break
+		}
+	}
 	go func() {
 		defer close(r.ready)
-		p, err := s.start(ctx, float64(start)/Rate, "-map", "0:"+strconv.Itoa(track), "-vn", "-af", "aresample=48000:async=1:first_pts=0,apad", "-ac", "2", "-ar", "48000", "-f", "s16le")
+		p, err := s.start(ctx, float64(start)/Rate, "-map", "0:"+strconv.Itoa(track), "-vn", "-af", resample+",apad", "-ac", "2", "-ar", "48000", "-f", "s16le")
 		if err != nil {
 			send(audioBlock{end: true, err: err})
 			return

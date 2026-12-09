@@ -52,6 +52,8 @@ func TestVideoSubtitlesFixture(t *testing.T) {
 	if v.menuItem(tr) != nil {
 		t.Fatal("audio-only playback must not show subtitle controls")
 	}
+	out.resetVideoModes(true)
+	out.presentVideoFrame(&videomedia.Frame{Image: image.NewRGBA(image.Rect(0, 0, 64, 48))})
 	v.update(source, true, 0)
 	item := v.menuItem(tr)
 	if item == nil || len(item.ChildMenu.Items) != 3 || !item.ChildMenu.Items[0].Checked {
@@ -102,11 +104,19 @@ func TestVideoSubtitlesFixture(t *testing.T) {
 	assertText("Goodbye.")
 	v.update(source, true, .9)
 	assertText("Hello test viewer.") // seeking backward
+	out.setVideoMode(mainPicture, false)
+	v.update(source, true, .9)
+	if out.main.subtitle.label.Text != "" || out.main.caption.label.Text != "lyrics remain separate" ||
+		out.extra.subtitle.label.Text != "Hello test viewer." || out.extra.caption.wrapper.Visible() {
+		t.Fatal("subtitles and shader lyrics must stay in their respective windows")
+	}
+	out.setVideoMode(detachedPicture, false)
 	v.update(source, false, .9)
 	assertText("")
 	if v.menuItem(tr) != nil || out.main.caption.label.Text != "lyrics remain separate" {
 		t.Fatal("shader mode did not restore lyrics and hide subtitle controls")
 	}
+	out.resetVideoModes(true)
 	v.update(source, true, .9)
 	assertText("Hello test viewer.")
 	v.menuItem(tr).ChildMenu.Items[0].Action()

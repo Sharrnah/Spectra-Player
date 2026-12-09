@@ -9,8 +9,8 @@ import (
 	"fyne.io/fyne/v2"
 )
 
-// UI-thread state. The detached output shares the same presentation and audio
-// transport; opening a window never starts another speaker or video decoder.
+// UI-thread state. Both views share one decoder and the audio transport;
+// changing which views consume frames does not restart audio or other views.
 type videoPresentation struct {
 	output        *visualOutput
 	tr            func(string) string
@@ -18,28 +18,20 @@ type videoPresentation struct {
 	suspendShader func(bool)
 	refreshMenu   func()
 	dispatch      func(func())
-	shaderReady   bool
-	item          *fyne.MenuItem
 	source        *videomedia.Source
 	cancel        context.CancelFunc
 	revision      uint64
-	enabled       bool
-	hasFrame      bool // a frame from the current clip is still visible
 }
 
 func newVideoPresentation(output *visualOutput, tr func(string) string, clock func() float64, suspend func(bool)) *videoPresentation {
 	v := &videoPresentation{output: output, tr: tr, clock: clock, suspendShader: suspend, dispatch: fyne.Do}
-	v.item = fyne.NewMenuItem(tr("Videobild anzeigen"), func() {
-		if v.source == nil {
-			return
-		}
-		v.enabled = !v.enabled
-		v.restart(v.clock())
+	output.windowChanged = func() {
+		v.sync(v.clock(), false)
 		v.onModeChanged()
-	})
-	v.item.Disabled = true
+	}
 	return v
 }
+
 func (v *videoPresentation) update(s player.Snapshot) {
 	if v.source == s.Video && (v.source == nil || v.revision == s.ClockRevision) {
 		return
@@ -47,14 +39,23 @@ func (v *videoPresentation) update(s player.Snapshot) {
 	changedClip := v.source != s.Video
 	if changedClip {
 		v.source = s.Video
-		v.enabled = s.Video != nil
-		v.hasFrame = false
+		v.output.showVideoStatus("")
+		v.output.resetVideoModes(s.Video != nil)
 	}
 	v.revision = s.ClockRevision
-	v.restart(s.Position)
+	v.sync(s.Position, true)
 	if changedClip {
 		v.onModeChanged()
 	}
+}
+
+func (v *videoPresentation) choosePicture(target pictureTarget, video bool) {
+	if v.source == nil || (target == detachedPicture && v.output.extra == nil) || v.output.showsVideo(target) == video {
+		return
+	}
+	v.output.setVideoMode(target, video)
+	v.sync(v.clock(), false)
+	v.onModeChanged()
 }
 
 func (v *videoPresentation) onModeChanged() {
@@ -62,31 +63,35 @@ func (v *videoPresentation) onModeChanged() {
 		v.refreshMenu()
 	}
 }
+
 func (v *videoPresentation) stop() {
 	if v.cancel != nil {
 		v.cancel()
 		v.cancel = nil
 	}
 }
-func (v *videoPresentation) restart(pos float64) {
+
+func (v *videoPresentation) close() {
+	v.output.windowChanged = nil
 	v.stop()
-	v.suspendShader(v.enabled)
-	v.output.setVideoMode(v.enabled)
-	v.item.Disabled = v.source == nil
-	v.item.Checked = v.enabled
-	if !v.enabled {
-		v.hasFrame = false
-		if v.shaderReady {
-			v.output.showStatus(v.tr("Visualisierung startet …"))
-		} else {
-			v.output.showStatus(v.tr("Visualisierung nicht verfügbar (OpenGL 3.3 nötig)."))
-		}
+	v.output.showVideoStatus("")
+}
+
+func (v *videoPresentation) sync(pos float64, restart bool) {
+	v.suspendShader(!v.output.wantsShaders())
+	if v.source == nil || !v.output.wantsVideo() {
+		v.stop()
+		v.output.showVideoStatus("")
 		return
 	}
-	// Seeking restarts the decoder but not the presentation. Keep the current
-	// image on both canvases until this decoder produces the new seek frame.
-	if !v.hasFrame {
-		v.output.showStatus(v.tr("Video wird geladen …"))
+	if v.cancel != nil && !restart {
+		// One view can drop or join video without disturbing the other.
+		return
+	}
+	v.stop()
+	// Seeking restarts the decoder but retains the existing shared frame.
+	if v.output.lastVideo == nil {
+		v.output.showVideoStatus(v.tr("Video wird geladen …"))
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	var latest atomic.Pointer[videomedia.Frame]
@@ -109,7 +114,6 @@ func (v *videoPresentation) restart(pos float64) {
 				v.dispatch(func() {
 					queued.Store(false)
 					if f := latest.Swap(nil); ctx.Err() == nil && f != nil && v.clock()-f.Position <= videomedia.MaxFrameLateness {
-						v.hasFrame = true
 						v.output.presentVideoFrame(f)
 					} else {
 						f.Release()
@@ -120,8 +124,7 @@ func (v *videoPresentation) restart(pos float64) {
 		if err != nil && ctx.Err() == nil {
 			v.dispatch(func() {
 				if ctx.Err() == nil {
-					v.hasFrame = false
-					v.output.showStatus(v.tr("Videobild nicht verfügbar. Im Visuals-Menü zum Shader wechseln."))
+					v.output.showVideoStatus(v.tr("Videobild nicht verfügbar. Im Visuals-Menü zum Shader wechseln."))
 				}
 			})
 		}

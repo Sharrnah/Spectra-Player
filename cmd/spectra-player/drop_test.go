@@ -110,6 +110,8 @@ func TestDropMediaStartsFirstPlayableBeforeUpcoming(t *testing.T) {
 	}
 	first := dropCopy(t, "first.mp3", playing)
 	second := dropCopy(t, "second.mp3", playing)
+	// Close the active fixture before Windows tries to remove its temp file.
+	t.Cleanup(q.engine.Close)
 	applyDropForTest(q, broken, first, second, first)
 	want := []string{"history.mp3", playing, broken, first, second, "upcoming.mp3"}
 	if !slices.Equal(q.data.Tracks, want) || q.data.Current != 3 || q.data.Next(false) != 4 {
@@ -130,6 +132,7 @@ func TestDropVideoTakesOverAudio(t *testing.T) {
 	}
 	q, playing := dropFixture(t)
 	video := dropCopy(t, filepath.Base(path), path)
+	t.Cleanup(q.engine.Close)
 	applyDropForTest(q, video)
 	if state := q.engine.Snapshot(); state.Path != video || state.Video == nil || !state.Playing {
 		t.Fatalf("dropped video was not started: %+v", state)

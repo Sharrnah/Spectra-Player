@@ -278,7 +278,7 @@ func TestNativeMaximizeUsesSameControlsAndVideoDestination(t *testing.T) {
 	output := newVisualOutput(a, func(s string) string { return s })
 	output.openWindow()
 	t.Cleanup(output.closeWindow)
-	output.setVideoMode(true)
+	output.resetVideoModes(true)
 	f := output.fullscreen
 	entered, restored := 0, 0
 	maximized := false

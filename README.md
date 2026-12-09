@@ -16,7 +16,7 @@ A desktop music player for Windows and Linux with audio-reactive shader visuals.
 
 - Play local music, including MP3 and FLAC, and organize it with a library, playlists, and a play queue.
 - Drop audio or video files onto the player to play the first supported file immediately without replacing your queue.
-- Turn up quiet recordings to 150%. Above 100%, loud peaks can distort.
+- Turn up quiet music to 150%. Videos remember a separate volume up to 400%, with soft peak limiting when boosted.
 - Follow synced lyrics in the sidebar or over the visuals, when available.
 - Open a separate visuals window, switch effects automatically, and adjust shader resolution for your GPU. Use **Visuals > Open visuals fullscreen** or the separate window's **...** menu. **F11** toggles fullscreen there.
 
@@ -36,7 +36,10 @@ decoder; see the [video build notes](docs/video-tools.md) for source and licensi
 
 Video appears by default. Choose **Switch to shaders** in **Visuals** to
 show music-reactive effects instead without interrupting playback. The
-separate Visuals window mirrors the same picture and soundtrack.
+player and the separate window choose their pictures independently, so one
+can show the video while the other shows shaders. They share the same audio
+track and playback position. Use **Visuals** or the **...** menu in the window
+you want to change.
 
 Choose an audio track or text subtitles from **Visuals** when the file
 offers them. A same-name `.srt` beside the video also appears in the subtitle

@@ -8,12 +8,13 @@ import (
 	"time"
 
 	"example.local/spectra-player/internal/player"
+	"example.local/spectra-player/internal/videomedia"
 	"fyne.io/fyne/v2/test"
 )
 
 // This uses the Fyne test driver: real decoding, controls and both canvases,
 // not a claim about a physical monitor, audio device or native GPU driver.
-func TestVideoInBothCanvasesAndSwitchToShader(t *testing.T) {
+func TestVideoCanvasesSwitchIndependently(t *testing.T) {
 	path := os.Getenv("SPECTRA_TEST_VIDEO")
 	if path == "" {
 		t.Skip("set SPECTRA_TEST_VIDEO to supply an actual local video")
@@ -28,7 +29,7 @@ func TestVideoInBothCanvasesAndSwitchToShader(t *testing.T) {
 	t.Cleanup(out.closeWindow)
 	suspended := false
 	v := newVideoPresentation(out, tr, e.MediaPosition, func(s bool) { suspended = s })
-	t.Cleanup(v.stop)
+	t.Cleanup(v.close)
 	calls := make(chan func(), 4)
 	v.dispatch = func(fn func()) { calls <- fn }
 	if err := e.Load(path); err != nil {
@@ -36,7 +37,7 @@ func TestVideoInBothCanvasesAndSwitchToShader(t *testing.T) {
 	}
 	st := e.Snapshot()
 	v.update(st)
-	if !v.item.Checked || v.item.Disabled || !suspended {
+	if !out.showsVideo(mainPicture) || !out.showsVideo(detachedPicture) || !suspended {
 		t.Fatal("video not selected by default")
 	}
 	select {
@@ -45,24 +46,63 @@ func TestVideoInBothCanvasesAndSwitchToShader(t *testing.T) {
 	case <-time.After(4 * time.Second):
 		t.Fatal("no video frame")
 	}
-	if !out.main.frame.Visible() || !out.extra.frame.Visible() || out.main.frame.Image != out.extra.frame.Image || out.last.Bounds().Dx() != st.Video.Width {
+	if !out.main.frame.Visible() || !out.extra.frame.Visible() || out.main.frame.Image != out.extra.frame.Image ||
+		out.lastVideo == nil || out.lastVideo.Image.Bounds().Dx() != st.Video.Width {
 		t.Fatal("expected same decoded video in both canvases")
 	}
 	rev := st.ClockRevision
-	v.item.Action()
-	if v.item.Checked || suspended || !e.Snapshot().Playing || e.Snapshot().ClockRevision != rev {
-		t.Fatal("shader toggle restarted transport")
+	lastVideo := out.lastVideo.Image
+	shader := image.NewRGBA(image.Rect(0, 0, 20, 10))
+	stops := 0
+	stop := v.cancel
+	v.cancel = func() {
+		stops++
+		stop()
 	}
-	v.item.Action()
-	if !v.item.Checked || !suspended || e.Snapshot().ClockRevision != rev {
-		t.Fatal("video toggle restarted transport")
+
+	v.choosePicture(mainPicture, false)
+	out.showFrame(shader)
+	if out.showsVideo(mainPicture) || !out.showsVideo(detachedPicture) || suspended || stops != 0 ||
+		out.main.frame.Image != shader || out.extra.frame.Image != lastVideo {
+		t.Fatal("switching main to shader affected detached video or its decoder")
+	}
+	v.choosePicture(mainPicture, true)
+	v.choosePicture(detachedPicture, false)
+	if !out.showsVideo(mainPicture) || out.showsVideo(detachedPicture) || suspended || stops != 0 ||
+		out.main.frame.Image != lastVideo || out.extra.frame.Image != shader {
+		t.Fatal("switching detached to shader affected video in the player")
+	}
+	if e.Snapshot().ClockRevision != rev || e.Snapshot().Playing != st.Playing {
+		t.Fatal("picture changes altered the audio transport")
+	}
+
+	out.closeWindow()
+	if !suspended || stops != 0 {
+		t.Fatal("only the main video is visible, so only shaders should suspend")
+	}
+	out.openWindow()
+	if out.showsVideo(detachedPicture) || suspended || out.extra.frame.Image != shader || stops != 0 {
+		t.Fatal("reopening during this clip must retain the detached shader choice")
+	}
+	v.choosePicture(mainPicture, false)
+	if suspended || stops != 1 || out.lastVideo != nil || out.main.frame.Image != shader || out.extra.frame.Image != shader {
+		t.Fatal("both shader views should stop video and detach its frame")
+	}
+
+	v.choosePicture(detachedPicture, true)
+	if v.cancel == nil || suspended {
+		t.Fatal("a detached video must start decoding while main still uses shaders")
+	}
+	out.closeWindow()
+	if v.cancel != nil || suspended {
+		t.Fatal("closing the only video view should stop its decoder")
 	}
 	if err := e.Load(filepath.Join("..", "..", "internal", "player", "testdata", "Orbit-Test.mp3")); err != nil {
 		t.Fatal(err)
 	}
 	v.update(e.Snapshot())
-	if !v.item.Disabled || v.item.Checked || suspended {
-		t.Fatal("music didn't return to shader")
+	if out.wantsVideo() || out.showsVideo(detachedPicture) || suspended {
+		t.Fatal("audio-only playback must put both views back on shaders")
 	}
 }
 
@@ -80,7 +120,7 @@ func TestVideoSeekRetainsFrame(t *testing.T) {
 	out.openWindow()
 	t.Cleanup(out.closeWindow)
 	v := newVideoPresentation(out, tr, e.MediaPosition, func(bool) {})
-	t.Cleanup(v.stop)
+	t.Cleanup(v.close)
 	calls := make(chan func(), 4)
 	v.dispatch = func(fn func()) { calls <- fn }
 	nextFrame := func() func() {
@@ -95,7 +135,7 @@ func TestVideoSeekRetainsFrame(t *testing.T) {
 	}
 	assertFrame := func(want *image.RGBA) {
 		t.Helper()
-		if want == nil || out.last != want || out.main.frame.Image != want || out.extra.frame.Image != want ||
+		if want == nil || out.lastVideo == nil || out.lastVideo.Image != want || out.main.frame.Image != want || out.extra.frame.Image != want ||
 			!out.main.frame.Visible() || !out.extra.frame.Visible() || out.main.info.Visible() || out.extra.info.Visible() {
 			t.Fatal("both canvases should show the same video frame without loading status")
 		}
@@ -109,7 +149,7 @@ func TestVideoSeekRetainsFrame(t *testing.T) {
 	st := e.Snapshot()
 	v.update(st)
 	nextFrame()()
-	previous := out.last
+	previous := out.lastVideo.Image
 	assertFrame(previous)
 
 	if err := e.Seek(st.Duration / 3); err != nil {
@@ -127,10 +167,10 @@ func TestVideoSeekRetainsFrame(t *testing.T) {
 	firstSeek()
 	assertFrame(previous)
 	nextFrame()()
-	if out.last == previous {
+	if out.lastVideo == nil || out.lastVideo.Image == previous {
 		t.Fatal("latest seek didn't replace the retained frame")
 	}
-	assertFrame(out.last)
+	assertFrame(out.lastVideo.Image)
 	if result := e.Snapshot(); result.Playing || result.Position != seeked.Position {
 		t.Fatal("video seek changed paused audio transport")
 	}
@@ -140,7 +180,7 @@ func TestVideoSeekRetainsFrame(t *testing.T) {
 		t.Fatal(err)
 	}
 	v.update(e.Snapshot())
-	if out.last != nil || out.main.frame.Visible() || out.extra.frame.Visible() ||
+	if out.lastVideo != nil || out.main.frame.Visible() || out.extra.frame.Visible() ||
 		!out.main.info.Visible() || !out.extra.info.Visible() {
 		t.Fatal("new clip should show loading, never a frame from the previous decoder")
 	}
@@ -150,19 +190,29 @@ func TestVideoFullscreenPresentationTargetsOnlyDetachedView(t *testing.T) {
 	a := test.NewApp()
 	t.Cleanup(a.Quit)
 	out := newVisualOutput(a, func(s string) string { return s })
-	out.setVideoMode(true)
+	out.resetVideoModes(true)
 	before := image.NewRGBA(image.Rect(0, 0, 32, 18))
 	fullscreen := image.NewRGBA(before.Rect)
-	out.showFrame(before)
+	out.presentVideoFrame(&videomedia.Frame{Image: before})
 	out.openFullscreen()
 	t.Cleanup(out.closeWindow)
-	out.showFrame(fullscreen)
+	out.presentVideoFrame(&videomedia.Frame{Image: fullscreen})
 	if out.main.frame.Visible() || out.main.info.Text != detachedVideoStatus || out.main.frame.Image == fullscreen {
 		t.Fatal("covered main canvas must not upload fullscreen video frames")
 	}
 	if !out.extra.frame.Visible() || out.extra.frame.Image != fullscreen {
 		t.Fatal("fullscreen canvas isn't showing the latest frame")
 	}
+	out.setVideoMode(mainPicture, false)
+	shader := image.NewRGBA(before.Rect)
+	out.showFrame(shader)
+	nextVideo := image.NewRGBA(before.Rect)
+	out.presentVideoFrame(&videomedia.Frame{Image: nextVideo})
+	if out.detachedOnly || !out.main.frame.Visible() || out.main.frame.Image != shader || out.extra.frame.Image != nextVideo {
+		t.Fatal("a fullscreen video must not suppress the explicitly selected shader in the player")
+	}
+	out.setVideoMode(mainPicture, true)
+	fullscreen = nextVideo
 	out.fullscreen.set(false)
 	if !out.main.frame.Visible() || out.main.frame.Image != fullscreen {
 		t.Fatal("main canvas should show the latest frame on leaving fullscreen")
@@ -174,7 +224,7 @@ func TestVideoFullscreenPresentationTargetsOnlyDetachedView(t *testing.T) {
 	}
 
 	out.openFullscreen()
-	out.setVideoMode(false)
+	out.resetVideoModes(false)
 	nextShader := image.NewRGBA(before.Rect)
 	out.showFrame(nextShader)
 	if !out.main.frame.Visible() || out.main.frame.Image != nextShader || out.extra.frame.Image != nextShader {
