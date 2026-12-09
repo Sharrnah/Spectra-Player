@@ -28,7 +28,7 @@ type videoPresentation struct {
 func newVideoPresentation(output *visualOutput, tr func(string) string, clock func() float64, suspend func(bool)) *videoPresentation {
 	v := &videoPresentation{
 		output: output, tr: tr, clock: clock, suspendShader: suspend, dispatch: fyne.Do,
-		hardwareDecode: output.app.Preferences().Bool(videoHardwareDecodePref),
+		hardwareDecode: output.app.Preferences().BoolWithFallback(videoHardwareDecodePref, true),
 	}
 	output.windowChanged = func() {
 		v.sync(v.clock(), false)

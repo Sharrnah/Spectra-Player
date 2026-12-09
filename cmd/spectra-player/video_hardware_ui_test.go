@@ -23,20 +23,18 @@ func TestVideoHardwareMenuPreferenceAndReportedRoute(t *testing.T) {
 	v := newVideoPresentation(out, tr, func() float64 { return 0 }, func(bool) { shaderCalls++ })
 	t.Cleanup(v.close)
 
-	if len(v.hardwareDecodeMenuItems()) != 0 || v.hardwareDecode {
-		t.Fatal("audio-only playback should hide the default-off option")
+	if len(v.hardwareDecodeMenuItems()) != 0 || !v.hardwareDecode {
+		t.Fatal("audio-only playback should hide the option, even with Auto selected")
+	}
+	if a.Preferences().BoolWithFallback(videoHardwareDecodePref, false) {
+		t.Fatal("reading the default should not write a preference")
 	}
 	v.source = &videomedia.Source{}
-	item := v.hardwareDecodeMenuItems()[0]
-	if item.Checked {
-		t.Fatal("option did not default off")
+	items := v.hardwareDecodeMenuItems()
+	if len(items) != 1 || !items[0].Checked || v.cancel != nil || shaderCalls != 0 {
+		t.Fatal("Auto should be checked but should not start video in shader-only views")
 	}
-	item.Action()
-	if len(v.hardwareDecodeMenuItems()) != 1 || !v.hardwareDecodeMenuItems()[0].Checked ||
-		!a.Preferences().Bool(videoHardwareDecodePref) || v.cancel != nil || shaderCalls != 0 {
-		t.Fatal("saved setting should not start video while both windows show shaders")
-	}
-	// Reported mode and opt-in are independent. GPU fallback is not shown
+	// Reported mode and preferred mode are independent. GPU fallback is not shown
 	// as hardware acceleration merely because the checkbox is enabled.
 	var queued []func()
 	v.dispatch = func(fn func()) { queued = append(queued, fn) }
@@ -48,7 +46,7 @@ func TestVideoHardwareMenuPreferenceAndReportedRoute(t *testing.T) {
 	}
 	options.DecodeModeChanged(videomedia.DecodeModeSoftware)
 	queued[0]()
-	items := v.hardwareDecodeMenuItems()
+	items = v.hardwareDecodeMenuItems()
 	if len(items) != 2 || !items[0].Checked || !items[1].Disabled ||
 		items[1].Label != "Videodekodierung: CPU" {
 		t.Fatal("actual CPU fallback missing from the enabled option")
@@ -66,15 +64,21 @@ func TestVideoHardwareMenuPreferenceAndReportedRoute(t *testing.T) {
 		t.Fatal("a cancelled decoder must not overwrite the current reported route")
 	}
 
+	items[0].Action()
+	if a.Preferences().BoolWithFallback(videoHardwareDecodePref, true) ||
+		v.frameOptions(context.Background()).HardwareDecode ||
+		len(v.hardwareDecodeMenuItems()) != 1 || shaderCalls != 0 {
+		t.Fatal("disabling acceleration did not explicitly persist false, or altered shader state")
+	}
 	reopened := newVideoPresentation(newVisualOutput(a, tr), tr, func() float64 { return 0 }, func(bool) {})
 	t.Cleanup(reopened.close)
-	if !reopened.hardwareDecode {
-		t.Fatal("a new controller did not restore the hardware setting")
+	if reopened.hardwareDecode || reopened.frameOptions(context.Background()).HardwareDecode {
+		t.Fatal("a new controller did not preserve the explicit off preference")
 	}
-	items[0].Action()
-	if a.Preferences().Bool(videoHardwareDecodePref) || v.frameOptions(context.Background()).HardwareDecode ||
-		len(v.hardwareDecodeMenuItems()) != 1 || shaderCalls != 0 {
-		t.Fatal("disabling acceleration did not persist, or altered shader state")
+	v.hardwareDecodeMenuItems()[0].Action()
+	if !a.Preferences().Bool(videoHardwareDecodePref) || !v.frameOptions(context.Background()).HardwareDecode ||
+		v.cancel != nil || shaderCalls != 0 {
+		t.Fatal("restoring Auto did not persist, or started video in a shader-only view")
 	}
 }
 
@@ -120,7 +124,12 @@ func TestVideoHardwareToggleKeepsAudioAndPictures(t *testing.T) {
 			}
 		}
 	}
-	until(func() bool { return out.lastVideo != nil })
+	// Opening a video with untouched preferences must try the automatic
+	// decode route without clicking the menu first. The route may be CPU.
+	until(func() bool { return out.lastVideo != nil && v.decodeMode != "" })
+	if !v.hardwareDecode {
+		t.Fatal("opening the video did not start in Auto")
+	}
 	v.choosePicture(mainPicture, false)
 	shader := image.NewRGBA(image.Rect(0, 0, 32, 18))
 	out.showFrame(shader)
@@ -131,7 +140,10 @@ func TestVideoHardwareToggleKeepsAudioAndPictures(t *testing.T) {
 		out.lastVideo != previous || shaderCalls != changes || out.showsVideo(mainPicture) || !out.showsVideo(detachedPicture) {
 		t.Fatal("preference change disturbed the two picture modes or blanked the retained frame")
 	}
-	until(func() bool { return out.lastVideo != nil && out.lastVideo != previous && v.decodeMode != "" })
+	until(func() bool { return out.lastVideo != nil && out.lastVideo != previous })
+	if v.hardwareDecode || v.decodeMode != "" {
+		t.Fatal("switching to CPU-only kept the previous automatic route")
+	}
 	got := e.Snapshot()
 	if got.ClockRevision != before.ClockRevision || got.Playing != before.Playing || got.Position != before.Position ||
 		out.main.frame.Image != shader || out.extra.frame.Image != out.lastVideo.Image {

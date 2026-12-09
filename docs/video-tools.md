@@ -44,9 +44,10 @@ PATH results only) when no app-local pair exists.
 
 ## Scope and distribution
 
-Only a subset of FFmpeg's codecs and media containers is enabled. Hardware
-decoding is optional, using D3D11VA on Windows or VA-API on Linux for
-supported H.264, HEVC and VP9 streams. On Linux the graphics driver must
+Only a subset of FFmpeg's codecs and media containers is enabled. Spectra
+tries hardware decoding by default using D3D11VA on Windows or VA-API on
+Linux for supported H.264, HEVC and VP9 streams. Users can turn it off in
+the Visuals menu, and the app remembers that choice. On Linux the graphics driver must
 provide a usable VA-API device (usually through a DRM render node); a
 missing library, permission, codec profile or GPU falls back to software
 automatically. Frames are still copied to memory and passed to Fyne, so
