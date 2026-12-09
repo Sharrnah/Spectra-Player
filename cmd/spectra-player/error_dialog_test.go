@@ -57,7 +57,7 @@ func TestSharedErrorsReplaceOtherSourcesButRespectTopOverlay(t *testing.T) {
 	e := newEffects(w, a.Preferences(), loc.T, nil, dialogs)
 	q.showError("Datei nicht abspielbar: %w", errors.New("bad song"))
 	first := dialogs.active
-	e.showPackError("/packs/broken.zip", errors.New("bad zip"))
+	e.showPackError(e.window, "/packs/broken.zip", errors.New("bad zip"))
 	second := dialogs.active
 	top := w.Canvas().Overlays().Top()
 	if first == nil || second == nil || second == first || top != second.overlay {

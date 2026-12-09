@@ -38,6 +38,7 @@ type Frame struct {
 }
 
 type Renderer struct {
+	suspended  atomic.Bool
 	context    *glfw.Window
 	frames     chan Frame
 	errors     chan error
@@ -69,6 +70,8 @@ func New(snapshot func() player.Snapshot) (*Renderer, error) {
 	go r.loop(snapshot)
 	return r, nil
 }
+
+func (r *Renderer) SetSuspended(s bool) { r.suspended.Store(s) }
 
 func (r *Renderer) Frames() <-chan Frame           { return r.frames }
 func (r *Renderer) Errors() <-chan error           { return r.errors }
@@ -135,6 +138,10 @@ func (r *Renderer) loop(snapshot func() player.Snapshot) {
 		case <-r.stop:
 			return
 		case <-tick.C:
+		}
+		if r.suspended.Load() {
+			first = true
+			continue
 		}
 		state := snapshot()
 		gain := math.Float64frombits(r.gain.Load())

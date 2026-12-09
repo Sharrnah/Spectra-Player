@@ -57,6 +57,7 @@ func main() {
 	}
 	const bookmarkKey = "playback-bookmark-v1"
 	prefs := a.Preferences()
+	volumeControl, volume, setVideoVolumeMode := newVolumeControl(prefs, tr("Lautstärke"), tr("Video-Lautstärke"), engine.SetVolume, engine.SetVideoVolume)
 	savedBookmark := resume.Decode(prefs.String(bookmarkKey))
 	pendingBookmark := savedBookmark
 	var lastCheckpoint time.Time
@@ -89,7 +90,9 @@ func main() {
 			return err
 		}
 		pendingBookmark = resume.Bookmark{}
-		savePosition(engine.Snapshot())
+		state := engine.Snapshot()
+		setVideoVolumeMode(state.Video != nil)
+		savePosition(state)
 		return nil
 	}
 	dialogs := &errorDialogs{window: win, tr: tr}
@@ -98,6 +101,15 @@ func main() {
 
 	effects := newEffects(win, a.Preferences(), tr, done, dialogs)
 	visuals := newVisualOutput(a, tr)
+	video := newVideoPresentation(visuals, tr, engine.MediaPosition, func(suspended bool) {
+		if renderer != nil {
+			renderer.SetSuspended(suspended)
+		}
+	})
+	subtitles := newVideoSubtitles(visuals, func(err error) {
+		dialogs.show(fmt.Sprintf("%s: %v", tr("Untertitel konnten nicht geladen werden"), err))
+	})
+	effects.extraWindow = func() fyne.Window { return visuals.window }
 	visualNotice := widget.NewLabel("")
 	visualNotice.Truncation = fyne.TextTruncateEllipsis
 	visualNotice.Hide()
@@ -146,23 +158,7 @@ func main() {
 		}
 	}
 
-	volume := widget.NewSlider(0, 1)
-	volume.Step = .025
-	volume.SetValue(a.Preferences().FloatWithFallback("volume", .75))
-	engine.SetVolume(volume.Value)
-	volume.OnChanged = engine.SetVolume
-	volume.OnChangeEnded = func(value float64) { a.Preferences().SetFloat("volume", value) }
-	mix := widget.NewSlider(0, 2.5)
-	mix.Step = .05
-	mix.SetValue(a.Preferences().FloatWithFallback("reactivity", 1.25))
-	mixValue := widget.NewLabel(fmt.Sprintf("%.0f %%", mix.Value*100))
-	mix.OnChangeEnded = func(value float64) { a.Preferences().SetFloat("reactivity", value) }
-	mix.OnChanged = func(v float64) {
-		mixValue.SetText(fmt.Sprintf("%.0f %%", v*100))
-		if renderer != nil {
-			renderer.SetGain(v)
-		}
-	}
+	reactivityGain := min(2.5, max(0, prefs.FloatWithFallback("reactivity", 1.25)))
 	toggle.Importance = widget.HighImportance
 	// Keep adjacent controls in place when Play changes to the longer Pause label.
 	pauseSize := widget.NewButtonWithIcon(tr("Pause"), theme.MediaPauseIcon(), nil).MinSize()
@@ -175,20 +171,31 @@ func main() {
 	track := nowPlaying.content()
 	trackSlot := container.NewGridWrap(fyne.NewSize(220, track.MinSize().Height), track)
 	timeline := container.NewBorder(nil, nil, trackSlot, progress, seek)
-	volumeControl := container.NewHBox(widget.NewLabel(tr("Lautstärke")),
-		container.NewGridWrap(fyne.NewSize(96, volume.MinSize().Height), volume))
 	// Keep the transport in one consistent location, regardless of sidebar tab or selection.
 	playbackModes := container.NewHBox(queue.shuffle, widget.NewLabel(tr("Wiederholen")), queue.repeat)
 	transport := container.NewHBox(previousTrack, toggleSlot, nextTrack, widget.NewSeparator(), volumeControl,
 		widget.NewSeparator(), playbackModes)
 	bottom := container.NewVBox(widget.NewSeparator(), audioNotice, timeline, transport)
-	reactivityPanel := newUtilityPopup(win, tr("Reaktivität"), tr("Schließen"), container.NewVBox(
-		widget.NewLabel(tr("Wie stark die Visuals auf die Musik reagieren.")),
-		container.NewBorder(nil, nil, nil, mixValue, mix),
-	))
-	reactivity := reactivityPanel.Show
-	var visualMenu func() *fyne.Menu
-	surface := newVisualControls(win, visuals.main.content, func() *fyne.Menu { return visualMenu() })
+	showReactivity := func(window fyne.Window) {
+		mix := widget.NewSlider(0, 2.5)
+		mix.Step = .05
+		mix.SetValue(reactivityGain)
+		mixValue := widget.NewLabel(fmt.Sprintf("%.0f %%", mix.Value*100))
+		mix.OnChangeEnded = func(value float64) { prefs.SetFloat("reactivity", value) }
+		mix.OnChanged = func(value float64) {
+			reactivityGain = value
+			mixValue.SetText(fmt.Sprintf("%.0f %%", value*100))
+			if renderer != nil {
+				renderer.SetGain(value)
+			}
+		}
+		popup := newUtilityPopup(window, tr("Reaktivität"), tr("Schließen"), container.NewVBox(
+			widget.NewLabel(tr("Wie stark die Visuals auf die Musik reagieren.")),
+			container.NewBorder(nil, nil, nil, mixValue, mix),
+		))
+		popup.Show()
+	}
+	surface := newVisualControls(win, visuals.main.content, func() *fyne.Menu { return visuals.contextMenu(win, nil) })
 	visualPane := container.NewBorder(nil, visualNotice, nil, nil, surface)
 	libraryDir := ""
 	if uri := a.Storage().RootURI(); uri != nil {
@@ -261,9 +268,7 @@ func main() {
 		menu.Refresh()
 	}
 	showSidebar.Action = func() { setSidebarVisible(!sidebar.Visible()) }
-	openVisualWindow := command(tr("Visuals-Fenster öffnen"), fyne.KeyF, ctrl|fyne.KeyModifierShift, visuals.openWindow)
 	rotationItem := effects.rotationMenu()
-	rotationScope := effects.rotationScopeMenu()
 	transitionItem := transitionMenu(win, prefs, tr, func(style nativevisual.Transition) {
 		if renderer != nil {
 			renderer.SetTransition(style)
@@ -274,28 +279,72 @@ func main() {
 			renderer.SetQuality(q)
 		}
 	})
-	reactivityItem := fyne.NewMenuItem(tr("Reaktivität"), reactivity)
 	resetLyrics := fyne.NewMenuItem(tr("Songtext-Position zurücksetzen"), visuals.resetLyricPlacement)
-	visualMenu = func() *fyne.Menu {
-		next := nextEffect(effects.names, effects.selected, effects.rejected)
-		// Make the selected effect both legible and actionable instead of
-		// showing a low-contrast disabled heading.
-		items := []*fyne.MenuItem{openVisualWindow, fyne.NewMenuItemSeparator()}
-		if effects.canChooseEffect() {
-			label := visualMenuHeading(joinContext(tr("Effekt wählen"), effects.selectionLabel()), win.Canvas().Size().Width)
-			items = append(items, fyne.NewMenuItem(label, effects.chooseEffect))
+	var refreshVisualMenu func()
+	visualOptions := func(window fyne.Window, fullscreen *fyne.MenuItem, menuBar bool) []*fyne.MenuItem {
+		var base []*fyne.MenuItem
+		if menuBar {
+			base = append(base, showSidebar)
 		}
-		items = append(items,
-			sidebarAction(tr("Nächster Effekt"), next != "" && !effects.loading, func() { effects.selectEffect(next) }),
-			rotationItem, rotationScope, transitionItem, quality.item, reactivityItem,
-			fyne.NewMenuItemSeparator(),
-			sidebarAction(tr("Effekt-Packs"), !effects.loading, effects.showPacks),
-			sidebarAction(tr("Pack hinzufügen"), !effects.loading, effects.choosePack),
-			fyne.NewMenuItemSeparator(),
-			captions, preview, resetLyrics,
+		if fullscreen == nil {
+			openWindow, openFullscreen := visualWindowItems(visuals.showsVideo(detachedPicture), tr, ctrl, visuals.openWindow, visuals.openFullscreen)
+			base = append(base, openWindow, openFullscreen)
+		} else {
+			base = append(base, fullscreen)
+		}
+		target := mainPicture
+		if window == visuals.window {
+			target = detachedPicture
+		}
+		source := video.source
+		base = append(base, video.hardwareDecodeMenuItems()...)
+		showingVideo := visuals.showsVideo(target)
+		state := engine.Snapshot()
+		return visualPlaybackItems(base, source != nil, showingVideo, tr, func() {
+			if video.source == source {
+				video.choosePicture(target, !showingVideo)
+			}
+		},
+			func() *fyne.MenuItem {
+				if state.Video == nil || state.Video != video.source {
+					return nil
+				}
+				return audioTrackMenu(state.Video.AudioTracks(), state.AudioTrack, tr, func(index int) {
+					if engine.Snapshot().Video != state.Video {
+						return
+					}
+					if err := engine.SetVideoAudioTrack(state.Video, index); err != nil {
+						dialog.ShowError(err, window)
+						return
+					}
+					refreshVisualMenu()
+				})
+			},
+			func() *fyne.MenuItem { return subtitles.menuItem(tr) },
+			func() []*fyne.MenuItem {
+				var items []*fyne.MenuItem
+				if effects.canChooseEffect() {
+					label := visualMenuHeading(joinContext(tr("Effekt wählen"), effects.selectionLabel()), window.Canvas().Size().Width)
+					items = append(items, fyne.NewMenuItem(label, func() { effects.chooseEffectIn(window) }))
+				}
+				next := nextEffect(effects.names, effects.selected, effects.rejected)
+				return append(items,
+					sidebarAction(tr("Nächster Effekt"), next != "" && !effects.loading, func() { effects.selectEffect(next) }),
+					rotationItem, effects.rotationScopeMenu(window), transitionItem, quality.item,
+					fyne.NewMenuItem(tr("Reaktivität"), func() { showReactivity(window) }),
+					fyne.NewMenuItemSeparator(),
+					sidebarAction(tr("Effekt-Packs"), !effects.loading, func() { effects.showPacksIn(window) }),
+					sidebarAction(tr("Pack hinzufügen"), !effects.loading, func() { effects.choosePackIn(window) }),
+					fyne.NewMenuItemSeparator(),
+					captions, preview, resetLyrics,
+				)
+			},
 		)
-		return fyne.NewMenu(tr("Visuals"), items...)
 	}
+	visuals.contextMenu = func(window fyne.Window, fullscreen *fyne.MenuItem) *fyne.Menu {
+		return fyne.NewMenu(tr("Visuals"), visualOptions(window, fullscreen, false)...)
+	}
+	visualMenu := fyne.NewMenu(tr("Visuals"), visualOptions(win, nil, true)...)
 	menu = fyne.NewMainMenu(
 		fyne.NewMenu(tr("Datei"),
 			command(tr("Datei öffnen"), fyne.KeyO, ctrl, queue.chooseTrack),
@@ -316,16 +365,18 @@ func main() {
 			command(tr("Nächster Titel"), fyne.KeyPageDown, ctrl, queue.next),
 			command(tr("10 Sekunden zurück"), fyne.KeyLeft, alt, func() { seekRelative(-10) }),
 			command(tr("10 Sekunden vor"), fyne.KeyRight, alt, func() { seekRelative(10) })),
-		fyne.NewMenu(tr("Visuals"),
-			showSidebar, openVisualWindow,
-			fyne.NewMenuItem(tr("Effekt-Packs"), effects.showPacks),
-			fyne.NewMenuItem(tr("Pack hinzufügen"), effects.choosePack),
-			reactivityItem,
-			captions, preview, resetLyrics,
-			fyne.NewMenuItemSeparator(),
-			rotationItem, rotationScope, transitionItem, quality.item),
+		visualMenu,
 		languageMenu(loc, menuLanguage),
 	)
+	refreshVisualMenu = func() {
+		visualMenu.Items = visualOptions(win, nil, true)
+		menu.Refresh()
+	}
+	video.refreshMenu = func() {
+		subtitles.update(video.source, visuals.wantsVideo(), engine.MediaPosition())
+		refreshVisualMenu()
+	}
+	subtitles.refreshMenu = refreshVisualMenu
 	captions.Action = func() {
 		captions.Checked = !captions.Checked
 		lyricsView.setOverlay(captions.Checked)
@@ -362,7 +413,7 @@ func main() {
 					effects.importDrop(packs)
 				}
 				if len(paths) > 0 {
-					queue.addInput(paths, true)
+					queue.addInput(paths, queueImportFromDrop)
 				}
 			})
 		}()
@@ -384,6 +435,8 @@ func main() {
 		if layout.Offset != splitOffset {
 			prefs.SetFloat(splitPref, layout.Offset)
 		}
+		subtitles.stop()
+		video.close()
 		visuals.closeWindow()
 		systemMedia.close()
 		lyricsView.stopLookup()
@@ -405,7 +458,7 @@ func main() {
 		visuals.showStatus(tr("Visualisierung nicht verfügbar (OpenGL 3.3 nötig)."))
 	} else {
 		frames, renderErrors = renderer.Frames(), renderer.Errors()
-		renderer.SetGain(mix.Value)
+		renderer.SetGain(reactivityGain)
 		effects.renderer = renderer
 		renderer.SetTransition(preferredTransition(prefs))
 		renderer.SetQuality(preferredQuality(prefs))
@@ -454,7 +507,7 @@ func main() {
 					fyne.Do(func() {
 						queued.Store(false)
 						next := latestFrame.Swap(nil)
-						if next != nil && effects.acceptFrame(next.Pack) {
+						if visuals.wantsShaders() && next != nil && effects.acceptFrame(next.Pack) {
 							visuals.showFrame(next.Image)
 						}
 					})
@@ -466,6 +519,8 @@ func main() {
 						refreshTrackLabels()
 					}
 					current := engine.Snapshot()
+					video.update(current)
+					subtitles.update(video.source, visuals.wantsVideo(), current.Position)
 					nowPlaying.trackChanged(current, done, engine.Snapshot, func(state player.Snapshot) {
 						systemMedia.publish(queue, state, nowPlaying.tags)
 					})
@@ -528,7 +583,7 @@ func main() {
 		}
 	})
 	if flag.NArg() > 0 {
-		queue.addInput(flag.Args(), true)
+		queue.addInput(flag.Args(), queueImportIfIdle)
 	}
 
 	a.Run()

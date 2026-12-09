@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"example.local/spectra-player/internal/videomedia"
 	"fmt"
 	"io"
 	"io/fs"
@@ -16,11 +17,11 @@ import (
 )
 
 // Keep the shared formats in sync with the decoder.
-var AudioExtensions = []string{".mp3", ".flac", ".wav", ".ogg", ".oga"}
+var MediaExtensions = append([]string{".mp3", ".flac", ".wav", ".ogg", ".oga"}, videomedia.Extensions...)
 
-func AudioPath(path string) bool {
+func MediaPath(path string) bool {
 	ext := strings.ToLower(filepath.Ext(path))
-	for _, valid := range AudioExtensions {
+	for _, valid := range MediaExtensions {
 		if ext == valid {
 			return true
 		}
@@ -76,7 +77,7 @@ func FolderContext(ctx context.Context, root string, recursive bool) (paths []st
 			}
 			return nil
 		}
-		if AudioPath(path) && d.Type().IsRegular() {
+		if MediaPath(path) && d.Type().IsRegular() {
 			paths = append(paths, path)
 		}
 		return nil
@@ -120,7 +121,7 @@ func ReadM3U(reader io.Reader, directory string) (paths []string, skipped int, e
 			line = filepath.Join(directory, line)
 		}
 		p, e := filepath.Abs(line)
-		if e != nil || !AudioPath(p) {
+		if e != nil || !MediaPath(p) {
 			skipped++
 			continue
 		}

@@ -124,7 +124,12 @@ func (p *lyricCaptionPanel) CreateRenderer() fyne.WidgetRenderer {
 	return widget.NewSimpleRenderer(p.view)
 }
 
-func (*lyricCaptionPanel) Cursor() desktop.Cursor { return desktop.PointerCursor }
+func (p *lyricCaptionPanel) Cursor() desktop.Cursor {
+	if p.move != nil {
+		return desktop.PointerCursor
+	}
+	return desktop.DefaultCursor
+}
 
 func (p *lyricCaptionPanel) Dragged(event *fyne.DragEvent) {
 	if p.move != nil {

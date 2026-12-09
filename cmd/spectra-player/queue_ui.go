@@ -15,6 +15,7 @@ import (
 	"example.local/spectra-player/internal/medialib"
 	"example.local/spectra-player/internal/player"
 	"example.local/spectra-player/internal/playlist"
+	"example.local/spectra-player/internal/videomedia"
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
@@ -317,6 +318,7 @@ const (
 	queueAutomatic
 	queueStart
 	queuePrevious
+	queueDropped
 )
 
 type queueAdvance struct {
@@ -333,15 +335,17 @@ func (e audioOutputError) Unwrap() error { return e.error }
 
 // Advancing past missing or damaged items must never pop up a blocking dialog.
 func (q *queueUI) advance(mode queueScanMode) {
-	q.beginAdvance(mode, func(next func()) {
-		time.AfterFunc(16*time.Millisecond, func() {
-			select {
-			case <-q.closed:
-				return
-			default:
-				fyne.Do(next)
-			}
-		})
+	q.beginAdvance(mode, q.postAdvance)
+}
+
+func (q *queueUI) postAdvance(next func()) {
+	time.AfterFunc(16*time.Millisecond, func() {
+		select {
+		case <-q.closed:
+			return
+		default:
+			fyne.Do(next)
+		}
 	})
 }
 
@@ -362,6 +366,10 @@ func (q *queueUI) beginAdvance(mode queueScanMode, schedule func(func())) {
 	if mode == queueStart && len(candidates) == 0 {
 		return
 	}
+	q.startAdvance(mode, candidates, schedule)
+}
+
+func (q *queueUI) startAdvance(mode queueScanMode, candidates []int, schedule func(func())) {
 	run := &queueAdvance{mode: mode, candidates: candidates}
 	q.advanceRun = run
 	q.advanceBatch(run, schedule)
@@ -399,7 +407,7 @@ func (q *queueUI) advanceBatch(run *queueAdvance, schedule func(func())) {
 		if errors.As(err, &outputErr) {
 			q.cancelAdvance()
 			q.setStatus(q.locale.T("Audioausgabe konnte nicht gestartet werden"))
-			if run.mode == queueStart {
+			if run.mode == queueStart || run.mode == queueDropped {
 				q.showError("%w", err)
 			}
 			return
@@ -418,6 +426,9 @@ func (q *queueUI) advanceBatch(run *queueAdvance, schedule func(func())) {
 	case run.mode == queueStart:
 		q.setStatus(q.locale.T("Kein Titel in der Warteschlange abspielbar."))
 		q.showError("Kein Titel in der Warteschlange abspielbar. Erste Fehlermeldung: %w", run.firstError)
+	case run.mode == queueDropped:
+		q.setStatus(q.locale.T("Datei nicht abspielbar"))
+		q.showError("Datei nicht abspielbar: %w", run.firstError)
 	case run.mode == queuePrevious && run.attempted > 0:
 		q.setStatus(q.locale.T("Kein abspielbarer vorheriger Titel gefunden."))
 	case run.mode == queuePrevious:
@@ -495,6 +506,8 @@ func (q *queueUI) showError(message string, err error) {
 	text := fmt.Errorf(q.locale.T(message), err).Error()
 	if errors.Is(err, errLocalFile) {
 		text = q.locale.T(errLocalFile.Error())
+	} else if errors.Is(err, videomedia.ErrTools) {
+		text = q.locale.T("Video-Werkzeuge fehlen. Entpacke die gesamte Spectra-Player-ZIP inklusive des Ordners video-tools.")
 	}
 	q.errors.show(text)
 }
@@ -520,11 +533,11 @@ func (q *queueUI) chooseTrack() {
 			q.showError("Datei konnte nicht geöffnet werden: %w", err)
 		} else {
 			pickAudio.remember(q.prefs, filepath.Dir(path))
-			q.addInput([]string{path}, true)
+			q.addInput([]string{path}, queueImportIfIdle)
 		}
 	}, q.window)
 	q.labelFileDialog(d, "Datei öffnen", "Öffnen")
-	d.SetFilter(storage.NewExtensionFileFilter(extensions(playlist.AudioExtensions)))
+	d.SetFilter(storage.NewExtensionFileFilter(extensions(playlist.MediaExtensions)))
 	showFileDialog(d, q.window, q.prefs, pickAudio)
 }
 func (q *queueUI) chooseFolder() {
@@ -540,7 +553,7 @@ func (q *queueUI) chooseFolder() {
 			q.showError("Ordner konnte nicht geöffnet werden: %w", err)
 		} else {
 			pickMusicFolder.remember(q.prefs, path)
-			q.addInput([]string{path}, true)
+			q.addInput([]string{path}, queueImportIfIdle)
 		}
 	}, q.window)
 	q.labelFileDialog(d, "Ordner öffnen", "Öffnen")
@@ -561,7 +574,7 @@ func (q *queueUI) choosePlaylist() {
 			q.showError("Wiedergabeliste konnte nicht geöffnet werden: %w", err)
 		} else {
 			pickM3UImport.remember(q.prefs, filepath.Dir(path))
-			q.addInput([]string{path}, true)
+			q.addInput([]string{path}, queueImportIfIdle)
 		}
 	}, q.window)
 	q.labelFileDialog(d, "M3U laden", "Öffnen")
@@ -604,77 +617,117 @@ func (q *queueUI) export() {
 	showFileDialog(d, q.window, q.prefs, pickM3UExport)
 }
 
+type queueInputPolicy uint8
+
+const (
+	queueImportIfIdle queueInputPolicy = iota
+	queueImportFromDrop
+)
+
+type queueInput struct {
+	paths, direct []string
+	skipped       int
+	firstError    error
+}
+
+func scanQueueInput(inputs []string, recursive bool) (result queueInput) {
+	for _, p := range inputs {
+		p, err := filepath.Abs(p)
+		var info os.FileInfo
+		if err == nil {
+			info, err = os.Stat(p)
+		}
+		if err == nil {
+			switch {
+			case info.IsDir():
+				list, n, e := playlist.Folder(p, recursive)
+				result.paths = append(result.paths, list...)
+				result.skipped += n
+				err = e
+			case playlist.IsPlaylist(p):
+				f, e := os.Open(p)
+				if e == nil {
+					list, n, e := playlist.ReadM3U(f, filepath.Dir(p))
+					result.paths = append(result.paths, list...)
+					result.skipped += n
+					_ = f.Close()
+					err = e
+				} else {
+					err = e
+				}
+			case playlist.MediaPath(p) && info.Mode().IsRegular():
+				result.paths = append(result.paths, p)
+				result.direct = append(result.direct, p)
+			default:
+				result.skipped++
+			}
+		}
+		if err != nil {
+			result.skipped++
+			if result.firstError == nil {
+				result.firstError = err
+			}
+		}
+	}
+	return
+}
+
 // Bulk scanning runs off the GUI thread. All queue mutations happen on it.
-func (q *queueUI) addInput(inputs []string, autoplay bool) {
+func (q *queueUI) addInput(inputs []string, policy queueInputPolicy) {
 	recursive := q.prefs.Bool(recursiveKey)
 	q.setStatus(q.locale.T("Prüfe Dateien …"))
 	go func() {
-		paths := []string{}
-		skipped := 0
-		var firstErr error
-		for _, p := range inputs {
-			p, err := filepath.Abs(p)
-			var info os.FileInfo
-			if err == nil {
-				info, err = os.Stat(p)
-			}
-			if err == nil {
-				switch {
-				case info.IsDir():
-					list, n, e := playlist.Folder(p, recursive)
-					paths = append(paths, list...)
-					skipped += n
-					err = e
-				case playlist.IsPlaylist(p):
-					f, e := os.Open(p)
-					if e == nil {
-						list, n, e := playlist.ReadM3U(f, filepath.Dir(p))
-						paths = append(paths, list...)
-						skipped += n
-						_ = f.Close()
-						err = e
-					} else {
-						err = e
-					}
-				case playlist.AudioPath(p) && info.Mode().IsRegular():
-					paths = append(paths, p)
-				default:
-					skipped++
-				}
-			}
-			if err != nil {
-				skipped++
-				if firstErr == nil {
-					firstErr = err
-				}
-			}
-		}
+		result := scanQueueInput(inputs, recursive)
 		select {
 		case <-q.closed:
 			return
 		default:
 		}
-		fyne.Do(func() {
-			start := len(q.data.Tracks)
-			n := q.data.Append(paths)
-			q.sync()
-			q.setStatus(fmt.Sprintf(q.locale.T("%d hinzugefügt · %d übersprungen"), n, skipped))
-			if firstErr != nil && n == 0 {
-				q.showError("Dateien konnten nicht hinzugefügt werden: %w", firstErr)
-				return
-			}
-			if autoplay && q.engine.Snapshot().Title == "" && len(q.data.Tracks) > 0 {
-				index := q.data.Current
-				if n > 0 {
-					index = start
-				}
-				if index < 0 {
-					index = q.data.Next(false)
-				}
-				q.play(index)
-			}
-		})
+		fyne.Do(func() { q.applyInput(result, policy) })
 	}()
+}
+
+func (q *queueUI) applyInput(result queueInput, policy queueInputPolicy) {
+	select {
+	case <-q.closed:
+		return
+	default:
+	}
+
+	var directStart, directCount int
+	if policy == queueImportFromDrop {
+		directStart, directCount = q.data.InsertAfterCurrent(result.direct)
+		if directCount > 0 {
+			q.list.UnselectAll()
+		}
+	}
+	importStart := len(q.data.Tracks)
+	importCount := q.data.Append(result.paths)
+	q.sync()
+	n := directCount + importCount
+	q.setStatus(fmt.Sprintf(q.locale.T("%d hinzugefügt · %d übersprungen"), n, result.skipped))
+	if firstErr := result.firstError; firstErr != nil && n == 0 {
+		q.showError("Dateien konnten nicht hinzugefügt werden: %w", firstErr)
+		return
+	}
+	if directCount > 0 {
+		candidates := make([]int, directCount)
+		for i := range candidates {
+			candidates[i] = directStart + i
+		}
+		q.startAdvance(queueDropped, candidates, q.postAdvance)
+		return
+	}
+	if q.engine.Snapshot().Title == "" && len(q.data.Tracks) > 0 {
+		index := q.data.Current
+		if importCount > 0 {
+			index = importStart
+		}
+		if index < 0 {
+			index = q.data.Next(false)
+		}
+		q.play(index)
+	}
 }
 
 // appendTracks adds known local music directly from the library or a saved list.

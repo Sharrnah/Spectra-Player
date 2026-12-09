@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build and test a native target, then package only the executable and notices.
+# Build and test a native target, then package the player and app-local video tools.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -46,8 +46,25 @@ if [[ "$target" == linux-arm64 ]]; then
 else
   go build "${tags[@]}" -buildvcs=false -trimpath -ldflags="$ldflags" -o "$stage/$binary" ./cmd/spectra-player
 fi
+bash scripts/build-video-tools.sh "$target" "$stage"
+bash scripts/test-video-tools.sh "$stage"
 cp LICENSE internal/audiolink/LICENSE.AudioLink "$stage/"
 mkdir -p dist
 archive="$PWD/dist/Spectra-Player-$platform.zip"
 rm -f "$archive"
-(cd "$stage" && zip -X -9 "$archive" "$binary" LICENSE LICENSE.AudioLink)
+(cd "$stage" && zip -X -9 -r "$archive" "$binary" LICENSE LICENSE.AudioLink video-tools)
+
+# The decoder source is identical for all platforms. Publish it only from
+# the Linux x64 build so there is no collision in the merged artifacts.
+if [[ "$target" == linux-x64 ]]; then
+  decoder_archives=("$stage"/ffmpeg-*.tar.xz)
+  if [[ ${#decoder_archives[@]} != 1 || ! -f ${decoder_archives[0]} ]]; then
+    printf '%s\n' 'Expected exactly one verified FFmpeg source archive.' >&2
+    exit 1
+  fi
+  decoder_source=${decoder_archives[0]}
+  source_zip="$PWD/dist/Spectra-Player-FFmpeg-Source.zip"
+  rm -f "$source_zip"
+  zip -X -0 -j "$source_zip" "$decoder_source" "$decoder_source.asc"
+  zip -X -9 -j "$source_zip" "$stage/ffmpeg-devel.asc" scripts/build-video-tools.sh docs/video-tools.md
+fi

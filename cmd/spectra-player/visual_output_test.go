@@ -6,6 +6,7 @@ import (
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/test"
+	"fyne.io/fyne/v2/widget"
 )
 
 func TestVisualOutputSharesFramesAndReopensWithoutStaleImage(t *testing.T) {
@@ -183,5 +184,123 @@ func TestVisualOutputPreviewAndMovableCaption(t *testing.T) {
 	output.showLyrics("", "")
 	if caption.wrapper.Visible() || output.extra.caption.wrapper.Visible() {
 		t.Fatal("caption stayed visible without either line")
+	}
+}
+
+func TestDetachedVisualsMenuCanToggleFullscreenWithoutKeyboard(t *testing.T) {
+	a := test.NewApp()
+	t.Cleanup(a.Quit)
+	output := newVisualOutput(a, func(s string) string { return s })
+	var shownTo fyne.Window
+	var label string
+	var sharedSetting bool
+	output.contextMenu = func(window fyne.Window, fullscreen *fyne.MenuItem) *fyne.Menu {
+		shownTo, label = window, fullscreen.Label
+		return fyne.NewMenu("Visuals", fullscreen, fyne.NewMenuItem("Shared setting", func() {
+			sharedSetting = true
+		}))
+	}
+	output.openWindow()
+	window := output.window
+	c := window.Canvas()
+	surface := c.Content().(*visualContext)
+
+	openMenu := func() *widget.PopUpMenu {
+		t.Helper()
+		test.MoveMouse(c, fyne.NewPos(150, 100))
+		test.TapCanvas(c, fyne.CurrentApp().Driver().AbsolutePositionForObject(surface.corner).Add(fyne.NewPos(5, 5)))
+		popup, ok := c.Focused().(*widget.PopUpMenu)
+		if !ok || shownTo != window {
+			t.Fatal("corner button did not open settings on the detached canvas")
+		}
+		return popup
+	}
+	tapItem := func(item fyne.CanvasObject) {
+		t.Helper()
+		tap := fyne.CurrentApp().Driver().AbsolutePositionForObject(item).Add(fyne.NewPos(8, 8))
+		test.TapCanvas(c, tap)
+	}
+	popup := openMenu()
+	if label != "Vollbild" {
+		t.Fatalf("fullscreen command should be discoverable before entering, got %q", label)
+	}
+	tapItem(popup.Items[0])
+	if !window.FullScreen() || c.Overlays().Top() != nil {
+		t.Fatal("clicking the fullscreen menu item did not enter fullscreen and dismiss the menu")
+	}
+	popup = openMenu()
+	if label != "Vollbild verlassen" {
+		t.Fatalf("the click to leave fullscreen should also be visible, got %q", label)
+	}
+	tapItem(popup.Items[0])
+	if window.FullScreen() || output.window != window {
+		t.Fatal("leaving fullscreen must preserve the window")
+	}
+	tapItem(openMenu().Items[1])
+	if !sharedSetting {
+		t.Fatal("shared visual settings are not usable in the detached menu")
+	}
+	test.MoveMouse(c, fyne.NewPos(-1, -1))
+	if surface.corner.face.Visible() {
+		t.Fatal("the detached menu button should hide outside the visuals")
+	}
+}
+
+func TestOpeningFullscreenReusesDetachedWindowAndDoubleClickCanExit(t *testing.T) {
+	a := test.NewApp()
+	t.Cleanup(a.Quit)
+	output := newVisualOutput(a, func(s string) string { return s })
+	output.openFullscreen()
+	window := output.window
+	if window == nil || !window.FullScreen() {
+		t.Fatal("the main Visuals menu command should open the detached window in fullscreen")
+	}
+	output.openFullscreen()
+	if output.window != window || !window.FullScreen() {
+		t.Fatal("opening fullscreen again must not create another window or leave fullscreen")
+	}
+	surface := window.Canvas().Content().(*visualContext)
+	test.DoubleTap(surface)
+	if window.FullScreen() || output.window != window {
+		t.Fatal("double click while already fullscreen should return to windowed mode")
+	}
+	// The Fyne headless driver cannot determine a native monitor. Do not
+	// request a move to an arbitrary monitor through a double click.
+	test.DoubleTap(surface)
+	if window.FullScreen() {
+		t.Fatal("double click should not enter when the monitor cannot be determined")
+	}
+}
+
+func TestNativeMaximizeUsesSameControlsAndVideoDestination(t *testing.T) {
+	a := test.NewApp()
+	t.Cleanup(a.Quit)
+	output := newVisualOutput(a, func(s string) string { return s })
+	output.openWindow()
+	t.Cleanup(output.closeWindow)
+	output.resetVideoModes(true)
+	f := output.fullscreen
+	entered, restored := 0, 0
+	maximized := false
+	f.nativeActive = func(fyne.Window) (bool, bool) { return maximized, true }
+	f.nativeSet = func(_ fyne.Window, on bool) (bool, error) {
+		maximized = on
+		if on {
+			entered++
+		} else {
+			restored++
+		}
+		return true, nil
+	}
+	f.menuItem().Action()
+	if entered != 1 || !f.active() || f.window.FullScreen() || !output.detachedOnly {
+		t.Fatal("borderless video did not enter without exclusive Fyne fullscreen")
+	}
+	if item := f.menuItem(); item.Label != "Fenster wiederherstellen" {
+		t.Fatalf("unexpected active fullscreen command: %s", item.Label)
+	}
+	f.key(&fyne.KeyEvent{Name: fyne.KeyEscape})
+	if restored != 1 || f.active() || output.detachedOnly || output.window != f.window {
+		t.Fatal("Escape should restore the window, not close it")
 	}
 }

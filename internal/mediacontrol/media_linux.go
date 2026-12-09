@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"strconv"
 
+	"example.local/spectra-player/internal/playbackvolume"
+
 	"fyne.io/fyne/v2"
 	"github.com/godbus/dbus/v5"
 	"github.com/godbus/dbus/v5/introspect"
@@ -74,10 +76,10 @@ func exportMPRIS(bus *dbus.Conn) (*Controller, error) {
 			"CanControl": constant(true),
 			"CanGoNext":  dynamic(false), "CanGoPrevious": dynamic(false),
 			"CanPlay": dynamic(false), "CanPause": dynamic(false), "CanSeek": dynamic(false),
-			"Volume": writable(.75, func(v any) *dbus.Error {
+			"Volume": writable(playbackvolume.Default, func(v any) *dbus.Error {
 				value := v.(float64)
-				if math.IsNaN(value) || math.IsInf(value, 0) || value < 0 || value > 1 {
-					return invalid("Volume must be between zero and one")
+				if math.IsNaN(value) || math.IsInf(value, 0) || value < 0 || value > playbackvolume.Max {
+					return invalid("Volume must be finite and within the supported range")
 				}
 				return c.enqueue(Request{Command: SetVolume, Volume: value})
 			}),
@@ -263,14 +265,14 @@ func unsupported(message string) *dbus.Error {
 	return dbus.NewError("org.freedesktop.DBus.Error.NotSupported", []any{message})
 }
 
-// MPRIS maps negative volume to silence. Spectra has no amplification
-// above 100%, so bound the request before godbus stores it.
+// MPRIS maps negative volume to silence. Apply the same range as the slider
+// before godbus stores the requested gain.
 type mprisProperties struct{ *prop.Properties }
 
 func (p *mprisProperties) Set(iface, name string, value dbus.Variant) *dbus.Error {
 	if iface == playerInterface && name == "Volume" {
 		if volume, ok := value.Value().(float64); ok && !math.IsNaN(volume) && !math.IsInf(volume, 0) {
-			value = dbus.MakeVariant(min(max(volume, 0), 1))
+			value = dbus.MakeVariant(playbackvolume.Clamp(volume))
 		}
 	}
 	return p.Properties.Set(iface, name, value)

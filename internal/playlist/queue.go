@@ -4,6 +4,7 @@ import (
 	"math/rand/v2"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 )
 
@@ -60,6 +61,34 @@ func (q *Queue) Append(paths []string) int {
 		q.bag = nil
 	}
 	return len(q.Tracks) - start
+}
+
+// InsertAfterCurrent inserts an explicitly requested batch before the upcoming
+// queue. Existing occurrences stay put relative to each other; even if a path
+// is already queued elsewhere, an explicit drop is a new play request.
+func (q *Queue) InsertAfterCurrent(paths []string) (start, added int) {
+	start = min(max(q.Current+1, 0), len(q.Tracks))
+	seen := make(map[string]bool, len(paths))
+	tracks := make([]string, 0, len(paths))
+	for _, path := range paths {
+		k := key(path)
+		if !seen[k] {
+			tracks = append(tracks, path)
+			seen[k] = true
+		}
+	}
+	added = len(tracks)
+	if added == 0 {
+		return
+	}
+	q.Tracks = slices.Insert(q.Tracks, start, tracks...)
+	for i, index := range q.history {
+		if index >= start {
+			q.history[i] += added
+		}
+	}
+	q.bag = nil
+	return
 }
 
 func (q *Queue) SetShuffle(value bool) { q.Shuffle = value; q.bag = nil; q.history = nil }

@@ -45,6 +45,8 @@ type effectsUI struct {
 	pending    packLoad
 	backlog    []packLoad
 	crossFade  bool
+
+	extraWindow func() fyne.Window
 }
 
 func newEffects(window fyne.Window, prefs fyne.Preferences, translate func(string) string, closed <-chan struct{}, dialogs *errorDialogs) *effectsUI {
@@ -157,6 +159,11 @@ func (e *effectsUI) acceptFrame(pack uint64) bool {
 
 func (e *effectsUI) tickRotation(now time.Time, playing bool) {
 	popupOpen := e.window != nil && e.window.Canvas().Overlays().Top() != nil
+	if !popupOpen && e.extraWindow != nil {
+		if window := e.extraWindow(); window != nil {
+			popupOpen = window.Canvas().Overlays().Top() != nil
+		}
+	}
 	if !e.rotation.due(now, playing && !popupOpen && !e.loading && e.ready && e.pack != 0 && e.renderer != nil) {
 		return
 	}
@@ -208,7 +215,9 @@ func (e *effectsUI) rotationMenu() *fyne.MenuItem {
 	return parent
 }
 
-func (e *effectsUI) chooseEffect() {
+func (e *effectsUI) chooseEffect() { e.chooseEffectIn(e.window) }
+
+func (e *effectsUI) chooseEffectIn(window fyne.Window) {
 	if !e.canChooseEffect() {
 		return
 	}
@@ -230,7 +239,7 @@ func (e *effectsUI) chooseEffect() {
 	empty.Alignment = fyne.TextAlignCenter
 	empty.Hide()
 	content := container.NewGridWrap(fyne.NewSize(430, 340), container.NewBorder(search, nil, nil, nil, container.NewStack(list, container.NewCenter(empty))))
-	popup := newUtilityPopup(e.window, e.translate("Effekte"), e.translate("Schließen"), content)
+	popup := newUtilityPopup(window, e.translate("Effekte"), e.translate("Schließen"), content)
 	search.dismiss = popup.Hide
 	search.OnChanged = func(value string) {
 		list.UnselectAll()
@@ -266,31 +275,32 @@ func (e *effectsUI) chooseEffect() {
 			break
 		}
 	}
-	e.window.Canvas().Focus(search)
-
+	window.Canvas().Focus(search)
 }
 
-func (e *effectsUI) choosePack() {
+func (e *effectsUI) choosePack() { e.choosePackIn(e.window) }
+
+func (e *effectsUI) choosePackIn(window fyne.Window) {
 	if e.loading {
 		return
 	}
 	var popup *widget.PopUp
 	archive := widget.NewButtonWithIcon(e.translate("Datei öffnen")+" (ZIP)", theme.FileIcon(), func() {
 		popup.Hide()
-		e.choosePackArchive()
+		e.choosePackArchive(window)
 	})
 	folder := widget.NewButtonWithIcon(e.translate("Ordner öffnen"), theme.FolderOpenIcon(), func() {
 		popup.Hide()
-		e.choosePackFolder()
+		e.choosePackFolder(window)
 	})
-	popup = newUtilityPopup(e.window, e.translate("Pack laden"), e.translate("Abbrechen"), container.NewVBox(archive, folder))
+	popup = newUtilityPopup(window, e.translate("Pack laden"), e.translate("Abbrechen"), container.NewVBox(archive, folder))
 	popup.Show()
 }
 
-func (e *effectsUI) choosePackArchive() {
+func (e *effectsUI) choosePackArchive(window fyne.Window) {
 	d := dialog.NewFileOpen(func(f fyne.URIReadCloser, err error) {
 		if err != nil {
-			e.showPackError("", err)
+			e.showPackError(window, "", err)
 			return
 		}
 		if f == nil {
@@ -300,22 +310,22 @@ func (e *effectsUI) choosePackArchive() {
 		_ = f.Close()
 		path, err := localFile(uri)
 		if err != nil {
-			e.showPackError("", err)
+			e.showPackError(window, "", err)
 			return
 		}
-		e.loadPack(path, false, true)
-	}, e.window)
+		e.enqueuePacks(packLoad{path: path, picked: true, source: window})
+	}, window)
 	d.SetFilter(storage.NewExtensionFileFilter(extensions([]string{".zip"})))
 	d.SetTitleText(e.translate("Pack laden"))
 	d.SetConfirmText(e.translate("Öffnen"))
 	d.SetDismissText(e.translate("Abbrechen"))
-	showFileDialog(d, e.window, e.prefs, pickShaderPack)
+	showFileDialog(d, window, e.prefs, pickShaderPack)
 }
 
-func (e *effectsUI) choosePackFolder() {
+func (e *effectsUI) choosePackFolder(window fyne.Window) {
 	d := dialog.NewFolderOpen(func(uri fyne.ListableURI, err error) {
 		if err != nil {
-			e.showPackError("", err)
+			e.showPackError(window, "", err)
 			return
 		}
 		if uri == nil {
@@ -323,15 +333,15 @@ func (e *effectsUI) choosePackFolder() {
 		}
 		path, err := localFile(uri)
 		if err != nil {
-			e.showPackError("", err)
+			e.showPackError(window, "", err)
 			return
 		}
-		e.loadPack(path, false, true)
-	}, e.window)
+		e.enqueuePacks(packLoad{path: path, picked: true, source: window})
+	}, window)
 	d.SetTitleText(e.translate("Ordner öffnen"))
 	d.SetConfirmText(e.translate("Öffnen"))
 	d.SetDismissText(e.translate("Abbrechen"))
-	showFileDialog(d, e.window, e.prefs, pickShaderPack)
+	showFileDialog(d, window, e.prefs, pickShaderPack)
 }
 
 func (e *effectsUI) importFile(path string) { e.loadPack(path, false, false) }
@@ -340,6 +350,7 @@ type packLoad struct {
 	path                       string
 	restore, picked, automatic bool
 	shelfOnly                  bool
+	source                     fyne.Window
 }
 
 func (e *effectsUI) startup(path string) {
@@ -481,7 +492,7 @@ func (e *effectsUI) completePack(load uint64, pack spectrapack.Pack, path string
 			e.showStatus("Pack konnte nicht geladen werden")
 		}
 		if !restore && !request.automatic {
-			e.showPackError(path, err)
+			e.showPackError(e.packNoticeWindow(request.source), path, err)
 		}
 		return
 	}
@@ -498,7 +509,7 @@ func (e *effectsUI) completePack(load uint64, pack spectrapack.Pack, path string
 		pickShaderPack.remember(e.prefs, filepath.Dir(path))
 	}
 	if pack.Skipped > 0 && !restore && !request.automatic && !request.shelfOnly {
-		dialog.ShowInformation(e.translate("Pack laden"), fmt.Sprintf(e.translate("%d Effekte konnten nicht importiert werden."), pack.Skipped), e.window)
+		dialog.ShowInformation(e.translate("Pack laden"), fmt.Sprintf(e.translate("%d Effekte konnten nicht importiert werden."), pack.Skipped), e.packNoticeWindow(request.source))
 	}
 }
 
@@ -514,17 +525,29 @@ func (e *effectsUI) mergePackAlias(alias, path string) {
 	}
 }
 
-func (e *effectsUI) showPackError(path string, err error) {
+// A pack may finish loading after the detached source window closes.
+func (e *effectsUI) packNoticeWindow(source fyne.Window) fyne.Window {
+	if source != nil && e.extraWindow != nil && source == e.extraWindow() {
+		return source
+	}
+	return e.window
+}
+
+func (e *effectsUI) showPackError(window fyne.Window, path string, err error) {
 	header := e.translate("Pack konnte nicht geladen werden")
 	reason := err.Error()
 	if errors.Is(err, errLocalFile) {
 		reason = e.translate(errLocalFile.Error())
 	}
+	message := fmt.Sprintf("%s: %s", header, reason)
 	if path != "" {
-		e.errors.show(fmt.Sprintf("%s\n%s\n\n%s", header, path, reason))
-		return
+		message = fmt.Sprintf("%s\n%s\n\n%s", header, path, reason)
 	}
-	e.errors.show(fmt.Sprintf("%s: %s", header, reason))
+	if window == e.window {
+		e.errors.show(message)
+	} else {
+		showErrorDialog(window, e.translate, message)
+	}
 }
 
 // finishPack commits the new scope only after the pack has been validated.
