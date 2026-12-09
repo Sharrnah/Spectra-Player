@@ -12,19 +12,24 @@ import (
 // UI-thread state. Both views share one decoder and the audio transport;
 // changing which views consume frames does not restart audio or other views.
 type videoPresentation struct {
-	output        *visualOutput
-	tr            func(string) string
-	clock         func() float64
-	suspendShader func(bool)
-	refreshMenu   func()
-	dispatch      func(func())
-	source        *videomedia.Source
-	cancel        context.CancelFunc
-	revision      uint64
+	output         *visualOutput
+	tr             func(string) string
+	clock          func() float64
+	suspendShader  func(bool)
+	refreshMenu    func()
+	dispatch       func(func())
+	source         *videomedia.Source
+	cancel         context.CancelFunc
+	revision       uint64
+	hardwareDecode bool
+	decodeMode     videomedia.DecodeMode
 }
 
 func newVideoPresentation(output *visualOutput, tr func(string) string, clock func() float64, suspend func(bool)) *videoPresentation {
-	v := &videoPresentation{output: output, tr: tr, clock: clock, suspendShader: suspend, dispatch: fyne.Do}
+	v := &videoPresentation{
+		output: output, tr: tr, clock: clock, suspendShader: suspend, dispatch: fyne.Do,
+		hardwareDecode: output.app.Preferences().Bool(videoHardwareDecodePref),
+	}
 	output.windowChanged = func() {
 		v.sync(v.clock(), false)
 		v.onModeChanged()
@@ -37,6 +42,7 @@ func (v *videoPresentation) update(s player.Snapshot) {
 		return
 	}
 	changedClip := v.source != s.Video
+	hadDecodeMode := v.decodeMode != ""
 	if changedClip {
 		v.source = s.Video
 		v.output.showVideoStatus("")
@@ -44,7 +50,7 @@ func (v *videoPresentation) update(s player.Snapshot) {
 	}
 	v.revision = s.ClockRevision
 	v.sync(s.Position, true)
-	if changedClip {
+	if changedClip || hadDecodeMode {
 		v.onModeChanged()
 	}
 }
@@ -65,6 +71,7 @@ func (v *videoPresentation) onModeChanged() {
 }
 
 func (v *videoPresentation) stop() {
+	v.decodeMode = ""
 	if v.cancel != nil {
 		v.cancel()
 		v.cancel = nil
@@ -88,8 +95,12 @@ func (v *videoPresentation) sync(pos float64, restart bool) {
 		// One view can drop or join video without disturbing the other.
 		return
 	}
+	v.restartDecoder(pos)
+}
+
+func (v *videoPresentation) restartDecoder(pos float64) {
 	v.stop()
-	// Seeking restarts the decoder but retains the existing shared frame.
+	// A decoder restart retains the existing shared frame, including on seek.
 	if v.output.lastVideo == nil {
 		v.output.showVideoStatus(v.tr("Video wird geladen …"))
 	}
@@ -100,11 +111,12 @@ func (v *videoPresentation) sync(pos float64, restart bool) {
 		latest.Swap(nil).Release()
 	}
 	source := v.source
+	options := v.frameOptions(ctx)
 	pos = min(pos, max(0, source.Seconds-1.0/videomedia.FPS))
 	go func() {
 		// Coalesce on a slow UI; do not retain a queue of full-sized frames.
 		var queued atomic.Bool
-		err := source.Frames(ctx, pos, v.clock, func(frame *videomedia.Frame) {
+		err := source.FramesWithOptions(ctx, pos, v.clock, func(frame *videomedia.Frame) {
 			latest.Swap(frame).Release()
 			if ctx.Err() != nil {
 				latest.Swap(nil).Release()
@@ -120,10 +132,12 @@ func (v *videoPresentation) sync(pos float64, restart bool) {
 					}
 				})
 			}
-		})
+		}, options)
 		if err != nil && ctx.Err() == nil {
 			v.dispatch(func() {
 				if ctx.Err() == nil {
+					v.stop()
+					v.onModeChanged()
 					v.output.showVideoStatus(v.tr("Videobild nicht verfügbar. Im Visuals-Menü zum Shader wechseln."))
 				}
 			})

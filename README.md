@@ -41,6 +41,12 @@ can show the video while the other shows shaders. They share the same audio
 track and playback position. Use **Visuals** or the **...** menu in the window
 you want to change.
 
+Hardware acceleration is off by default. While playing a video, enable
+**Hardware acceleration for videos** in either window’s **Visuals** menu.
+Spectra tries D3D11VA on Windows or VA-API on Linux and automatically falls
+back to CPU decoding when unsupported. The menu shows which path decoded
+the picture, not just whether the setting is enabled.
+
 Choose an audio track or text subtitles from **Visuals** when the file
 offers them. A same-name `.srt` beside the video also appears in the subtitle
 menu. Image-based subtitle tracks are not supported. Shader settings return

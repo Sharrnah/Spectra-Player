@@ -81,7 +81,7 @@ jobs:
               apt-get -o Acquire::Retries=3 update
               apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
                 ca-certificates build-essential curl gpg pkg-config xz-utils zip \
-                libgl1-mesa-dev xorg-dev libasound2-dev
+                libgl1-mesa-dev xorg-dev libasound2-dev libva-dev
               export PATH="/opt/go/bin:$PATH"
               bash scripts/build-release.sh "$TARGET"
               chown -R "$HOST_UID:$HOST_GID" dist

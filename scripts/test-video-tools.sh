@@ -32,6 +32,6 @@ else
   test_path="$scratch"
 fi
 (cd internal/player; PATH="$test_path" SPECTRA_TEST_VIDEO="$fixture" SPECTRA_TEST_SILENT_VIDEO="$muted" SPECTRA_TEST_MULTITRACK_VIDEO="$multitrack" "$scratch/player-video-test$ext" -test.run '^TestVideo(MediaTransport|AudioTrackSwitch)$' -test.v)
-(cd cmd/spectra-player; PATH="$test_path" SPECTRA_TEST_VIDEO="$fixture" "$scratch/ui-video-test$ext" -test.run '^(TestVideoCanvasesSwitchIndependently|TestVideoSeekRetainsFrame)$' -test.v)
-(cd cmd/spectra-player; PATH="$test_path" SPECTRA_TEST_VIDEO="$muted" "$scratch/ui-video-test$ext" -test.run '^(TestVideoCanvasesSwitchIndependently|TestVideoSeekRetainsFrame)$' -test.v)
+(cd cmd/spectra-player; PATH="$test_path" SPECTRA_TEST_VIDEO="$fixture" "$scratch/ui-video-test$ext" -test.run '^(TestVideoCanvasesSwitchIndependently|TestVideoSeekRetainsFrame|TestVideoHardwareToggleKeepsAudioAndPictures)$' -test.v)
+(cd cmd/spectra-player; PATH="$test_path" SPECTRA_TEST_VIDEO="$muted" "$scratch/ui-video-test$ext" -test.run '^(TestVideoCanvasesSwitchIndependently|TestVideoSeekRetainsFrame|TestVideoHardwareToggleKeepsAudioAndPictures)$' -test.v)
 (cd cmd/spectra-player; PATH="$test_path" SPECTRA_TEST_SUBTITLE_VIDEO="$subtitles" "$scratch/ui-video-test$ext" -test.run '^TestVideoSubtitlesFixture$' -test.v)

@@ -49,13 +49,15 @@ type SubtitleTrack struct {
 }
 
 type Source struct {
-	path, ffmpeg   string
-	Seconds        float64
-	Width, Height  int
-	audioIndex     int
-	videoIndex     int
-	audioTracks    []AudioTrack
-	subtitleTracks []SubtitleTrack
+	path, ffmpeg           string
+	Seconds                float64
+	Width, Height          int
+	audioIndex             int
+	videoIndex             int
+	videoCodec, videoPixel string
+	videoRotated           bool
+	audioTracks            []AudioTrack
+	subtitleTracks         []SubtitleTrack
 }
 
 func (s *Source) AudioTracks() []AudioTrack { return slices.Clone(s.audioTracks) }
@@ -90,7 +92,7 @@ func openWith(path string, findTools func() (toolPaths, error)) (*Source, error)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	args := []string{"-v", "error", "-show_entries", "format=duration:stream=index,codec_type,codec_name,channels,width,height,display_aspect_ratio:stream_tags=language,title:stream_disposition=attached_pic,default,forced:stream_side_data=rotation", "-of", "json"}
+	args := []string{"-v", "error", "-show_entries", "format=duration:stream=index,codec_type,codec_name,pix_fmt,channels,width,height,display_aspect_ratio:stream_tags=language,title:stream_disposition=attached_pic,default,forced:stream_side_data=rotation", "-of", "json"}
 	cmd := exec.CommandContext(ctx, tools.ffprobe, append(args, openInput(abs)...)...)
 	cmd.Dir = filepath.Dir(cmd.Path)
 	configureProcess(cmd)
@@ -119,6 +121,7 @@ func openWith(path string, findTools func() (toolPaths, error)) (*Source, error)
 			Index         int
 			Kind          string `json:"codec_type"`
 			Codec         string `json:"codec_name"`
+			Pixel         string `json:"pix_fmt"`
 			Channels      int
 			Width, Height int
 			Aspect        string `json:"display_aspect_ratio"`
@@ -170,6 +173,9 @@ func openWith(path string, findTools func() (toolPaths, error)) (*Source, error)
 		}
 		height := float64(st.Height)
 		for _, sd := range st.Side {
+			if sd.Rotation%360 != 0 {
+				s.videoRotated = true
+			}
 			if sd.Rotation%180 != 0 {
 				aspect = 1 / aspect
 				height = float64(st.Width)
@@ -180,6 +186,7 @@ func openWith(path string, findTools func() (toolPaths, error)) (*Source, error)
 		s.Width = max(1, min(1280, int(math.Round(height*aspect))))
 		s.Height = max(1, min(720, int(math.Round(height))))
 		s.videoIndex = st.Index
+		s.videoCodec, s.videoPixel = st.Codec, st.Pixel
 	}
 	if s.videoIndex < 0 {
 		return nil, errors.New("file contains no video track")
@@ -195,14 +202,19 @@ type process struct {
 }
 
 func (s *Source) start(ctx context.Context, offset float64, opts ...string) (*process, error) {
+	return s.startTool(ctx, s.ffmpeg, offset, nil, opts...)
+}
+
+func (s *Source) startTool(ctx context.Context, tool string, offset float64, input []string, opts ...string) (*process, error) {
 	args := []string{"-nostdin", "-hide_banner", "-loglevel", "error", "-threads", "2", "-filter_threads", "1"}
 	if offset > 0 {
 		args = append(args, "-ss", strconv.FormatFloat(offset, 'f', 6, 64))
 	}
+	args = append(args, input...)
 	args = append(args, openInput(s.path)...)
 	args = append(args, opts...)
 	args = append(args, "pipe:1")
-	cmd := exec.CommandContext(ctx, s.ffmpeg, args...)
+	cmd := exec.CommandContext(ctx, tool, args...)
 	cmd.Dir = filepath.Dir(cmd.Path)
 	configureProcess(cmd)
 	out, err := cmd.StdoutPipe()

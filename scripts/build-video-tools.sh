@@ -41,6 +41,12 @@ case "$target" in
   windows-x64)
     ext=.exe
     flags+=(--arch=x86_64 --target-os=mingw32 --extra-ldflags=-static --disable-x86asm)
+    # MinGW's dxva.h expects Win32 declarations, while FFmpeg 9.1 probes
+    # that header in isolation. Keep the compatibility header out of FFmpeg's
+    # source tree and use it only in this Windows build.
+    mkdir -p "$build/mingw-compat"
+    printf '%s\n' '#include <windows.h>' '#include_next <dxva.h>' > "$build/mingw-compat/dxva.h"
+    flags+=("--extra-cflags=-I$build/mingw-compat")
     ;;
   linux-x64)
     flags+=(--arch=x86_64 --target-os=linux --disable-x86asm)
@@ -74,19 +80,54 @@ flags+=(
   --enable-muxer=rawvideo,pcm_s16le,srt
   --enable-filter=aformat,anull,apad,aresample,atrim,format,fps,hflip,null,rotate,scale,setsar,transpose,trim,vflip
 )
-cd "ffmpeg-$version"
-# The upstream archive and recipe are the corresponding source. Keep the
-# one remaining machine-dependent setting (toolchain) in an audit record.
-./configure "${flags[@]}"
-for feature in PCM_S16LE_MUXER RAWVIDEO_MUXER H264_DECODER HEVC_DECODER VP9_DECODER AAC_DECODER MOV_DEMUXER MATROSKA_DEMUXER FPS_FILTER SRT_MUXER SRT_ENCODER SUBRIP_DECODER MOVTEXT_DECODER WEBVTT_DECODER ASS_DECODER; do
-  grep -qx "#define CONFIG_${feature} 1" config_components.h
-done
-make -j"${SPECTRA_BUILD_JOBS:-2}" "ffmpeg$ext" "ffprobe$ext"
+if [[ "$target" == windows-x64 ]]; then
+  # FFmpeg 9.1 selects the codec objects through the older D3D11VA
+  # component, even when the runtime explicitly requests D3D11 surfaces.
+  flags+=(--enable-d3d11va --enable-hwaccel=h264_d3d11va,h264_d3d11va2,hevc_d3d11va,hevc_d3d11va2,vp9_d3d11va,vp9_d3d11va2 --enable-filter=hwdownload)
+fi
+source_tree="$build/ffmpeg-$version"
 dir="$stage/video-tools"
-mkdir -p "$dir"
+mkdir -p "$dir" "$build/software"
+
+check_components() {
+  for feature in "$@"; do
+    if ! grep -qx "#define CONFIG_${feature} 1" config_components.h; then
+      printf 'Required FFmpeg component unavailable: %s\n' "$feature" >&2
+      exit 1
+    fi
+  done
+}
+
+# Use separate build directories. On Linux the primary decoder must not
+# acquire a mandatory libva dependency just to fall back to CPU decoding.
+cd "$build/software"
+"$source_tree/configure" "${flags[@]}"
+check_components PCM_S16LE_MUXER RAWVIDEO_MUXER H264_DECODER HEVC_DECODER VP9_DECODER AAC_DECODER MOV_DEMUXER MATROSKA_DEMUXER FPS_FILTER SRT_MUXER SRT_ENCODER SUBRIP_DECODER MOVTEXT_DECODER WEBVTT_DECODER ASS_DECODER
+if [[ "$target" == windows-x64 ]]; then
+  check_components H264_D3D11VA2_HWACCEL HEVC_D3D11VA2_HWACCEL VP9_D3D11VA2_HWACCEL HWDOWNLOAD_FILTER
+fi
+make -j"${SPECTRA_BUILD_JOBS:-2}" "ffmpeg$ext" "ffprobe$ext"
 cp "ffmpeg$ext" "ffprobe$ext" "$dir/"
-cp COPYING.LGPLv2.1 "$dir/LICENSE.FFmpeg"
-cp LICENSE.md "$dir/LICENSE.FFmpeg-upstream.md"
+
+va_flags=()
+if [[ "$target" == linux-* ]]; then
+  if ! pkg-config --exists libva libva-drm; then
+    printf '%s\n' 'Building the Linux VA-API sidecar requires the libva and libva-drm development files (libva-dev on Debian).' >&2
+    exit 1
+  fi
+  va_flags=(--enable-vaapi --enable-hwaccel=h264_vaapi,hevc_vaapi,vp9_vaapi --enable-filter=hwdownload)
+  mkdir -p "$build/hardware"
+  cd "$build/hardware"
+  "$source_tree/configure" "${flags[@]}" "${va_flags[@]}"
+  check_components H264_VAAPI_HWACCEL HEVC_VAAPI_HWACCEL VP9_VAAPI_HWACCEL HWDOWNLOAD_FILTER
+  # The DRM path is needed on headless, Wayland and X11 systems alike.
+  grep -qx '#define HAVE_VAAPI_DRM 1' config.h
+  make -j"${SPECTRA_BUILD_JOBS:-2}" ffmpeg
+  cp ffmpeg "$dir/ffmpeg-hw"
+fi
+
+cp "$source_tree/COPYING.LGPLv2.1" "$dir/LICENSE.FFmpeg"
+cp "$source_tree/LICENSE.md" "$dir/LICENSE.FFmpeg-upstream.md"
 {
   printf 'FFmpeg %s (independent processes; not linked into Spectra Player)\n\n' "$version"
   printf 'Official source: https://ffmpeg.org/releases/%s\n' "$archive"
@@ -95,6 +136,10 @@ cp LICENSE.md "$dir/LICENSE.FFmpeg-upstream.md"
   printf 'Packagers: publish this exact unmodified tarball alongside the release.\n'
   printf 'Use scripts/build-video-tools.sh from the matching Spectra Player source.\n\n'
   printf './configure'; printf ' %q' "${flags[@]}"; printf '\n'
+  if (( ${#va_flags[@]} )); then
+    printf '\nOptional Linux VA-API binary (ffmpeg-hw):\n./configure'
+    printf ' %q' "${flags[@]}" "${va_flags[@]}"; printf '\n'
+  fi
 } > "$dir/SOURCE.FFmpeg.txt"
 # Keep the release source material outside the runtime ZIP staging directory.
-cp "../$archive" "../$archive.asc" ../ffmpeg-devel.asc "$stage/"
+cp "$build/$archive" "$build/$archive.asc" "$build/ffmpeg-devel.asc" "$stage/"

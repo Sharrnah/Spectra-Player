@@ -297,6 +297,7 @@ func main() {
 			target = detachedPicture
 		}
 		source := video.source
+		base = append(base, video.hardwareDecodeMenuItems()...)
 		showingVideo := visuals.showsVideo(target)
 		state := engine.Snapshot()
 		return visualPlaybackItems(base, source != nil, showingVideo, tr, func() {
