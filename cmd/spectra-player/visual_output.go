@@ -138,7 +138,7 @@ func (v *visualOutput) showVideoStatus(message string) {
 // Fyne uploads on the UI thread. Release only after every canvas has
 // detached from the old video frame, so decode cannot overwrite it.
 func (v *visualOutput) presentVideoFrame(next *videomedia.Frame) {
-	if useWindowMaximize && v.fullscreen != nil {
+	if watchNativeMaximize && v.fullscreen != nil && !v.fullscreen.nativeOn && v.showsVideo(mainPicture) && v.showsVideo(detachedPicture) {
 		// Native title-bar actions may change state outside our F11 handler.
 		v.updateVideoDestination()
 	}
@@ -192,7 +192,7 @@ func (v *visualOutput) refreshPictures() {
 // videos. A shader intentionally selected in the main window stays live.
 func (v *visualOutput) onlyDetachedVideo() bool {
 	return v.showsVideo(mainPicture) && v.showsVideo(detachedPicture) &&
-		v.fullscreen != nil && v.fullscreen.active()
+		v.fullscreen != nil && (v.fullscreen.active() || manuallyMaximized(v.fullscreen.window))
 }
 
 func (v *visualOutput) updateVideoDestination() {
@@ -290,26 +290,23 @@ func (v *visualOutput) openFullscreen() {
 }
 
 type visualFullscreen struct {
-	window       fyne.Window
-	geometry     windowGeometry
-	tr           func(string) string
-	onChange     func()
-	nativeActive func(fyne.Window) (bool, bool)
-	nativeSet    func(fyne.Window, bool) (bool, error)
+	window    fyne.Window
+	geometry  windowGeometry
+	tr        func(string) string
+	onChange  func()
+	nativeOn  bool
+	nativeSet func(fyne.Window, bool) (bool, error)
 }
 
 func (f *visualFullscreen) active() bool {
-	if active, supported := f.nativeActive(f.window); supported {
-		return active
-	}
-	return f.window.FullScreen()
+	return f.nativeOn || f.window.FullScreen()
 }
 
 func (f *visualFullscreen) set(on bool) {
 	if f.active() == on {
 		return
 	}
-	if on {
+	if on && !manuallyMaximized(f.window) {
 		f.geometry.save(f.window)
 	}
 	handled, err := f.nativeSet(f.window, on)
@@ -317,7 +314,9 @@ func (f *visualFullscreen) set(on bool) {
 		log.Printf("Change visual window mode: %v", err)
 		return
 	}
-	if !handled {
+	if handled {
+		f.nativeOn = on
+	} else {
 		f.geometry.fullScreen(f.window, on)
 	}
 	if f.onChange != nil {
@@ -331,12 +330,6 @@ func (f *visualFullscreen) menuItem() *fyne.MenuItem {
 	label := "Vollbild"
 	if f.active() {
 		label = "Vollbild verlassen"
-	}
-	if _, supported := f.nativeActive(f.window); supported {
-		label = "Fenster maximieren"
-		if f.active() {
-			label = "Fenster wiederherstellen"
-		}
 	}
 	// Let Fyne finish processing the menu click before changing the native window.
 	return command(f.tr(label), fyne.KeyF11, 0, func() { fyne.Do(f.toggle) })
@@ -387,7 +380,7 @@ func (v *visualOutput) openWindow() {
 	v.showPicture(output, detachedPicture)
 	fullscreen := &visualFullscreen{
 		window: window, tr: v.tr, onChange: v.updateVideoDestination,
-		nativeActive: nativeMaximized, nativeSet: setNativeMaximized,
+		nativeSet: (&nativePresentation{}).set,
 	}
 	v.fullscreen = fullscreen
 	surface := newVisualControls(window, output.content, func() *fyne.Menu {
@@ -402,7 +395,7 @@ func (v *visualOutput) openWindow() {
 	fullscreen.geometry = restoreWindowSize(window, v.app.Preferences(), "visuals-window-size", fyne.NewSize(800, 450))
 	window.Canvas().SetOnTypedKey(fullscreen.key)
 	window.SetOnClosed(func() {
-		if !fullscreen.active() {
+		if !fullscreen.active() && !manuallyMaximized(window) {
 			fullscreen.geometry.save(window)
 		}
 		output.frame.Image = nil

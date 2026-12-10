@@ -13,12 +13,7 @@ func visualWindowItems(showingVideo bool, tr func(string) string, ctrl fyne.KeyM
 	if showingVideo {
 		windowLabel, fullscreenLabel = "Video in separatem Fenster öffnen", "Video im Vollbild öffnen"
 	}
-	if useWindowMaximize {
-		fullscreenLabel = "Visuals maximiert öffnen"
-		if showingVideo {
-			fullscreenLabel = "Video maximiert öffnen"
-		}
-	}
+
 	return command(tr(windowLabel), fyne.KeyF, ctrl|fyne.KeyModifierShift, open),
 		fyne.NewMenuItem(tr(fullscreenLabel), func() { fyne.Do(fullscreen) })
 }

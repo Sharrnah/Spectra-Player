@@ -272,7 +272,7 @@ func TestOpeningFullscreenReusesDetachedWindowAndDoubleClickCanExit(t *testing.T
 	}
 }
 
-func TestNativeMaximizeUsesSameControlsAndVideoDestination(t *testing.T) {
+func TestBorderlessUsesSameControlsAndVideoDestination(t *testing.T) {
 	a := test.NewApp()
 	t.Cleanup(a.Quit)
 	output := newVisualOutput(a, func(s string) string { return s })
@@ -281,10 +281,7 @@ func TestNativeMaximizeUsesSameControlsAndVideoDestination(t *testing.T) {
 	output.resetVideoModes(true)
 	f := output.fullscreen
 	entered, restored := 0, 0
-	maximized := false
-	f.nativeActive = func(fyne.Window) (bool, bool) { return maximized, true }
 	f.nativeSet = func(_ fyne.Window, on bool) (bool, error) {
-		maximized = on
 		if on {
 			entered++
 		} else {
@@ -296,7 +293,7 @@ func TestNativeMaximizeUsesSameControlsAndVideoDestination(t *testing.T) {
 	if entered != 1 || !f.active() || f.window.FullScreen() || !output.detachedOnly {
 		t.Fatal("borderless video did not enter without exclusive Fyne fullscreen")
 	}
-	if item := f.menuItem(); item.Label != "Fenster wiederherstellen" {
+	if item := f.menuItem(); item.Label != "Vollbild verlassen" {
 		t.Fatalf("unexpected active fullscreen command: %s", item.Label)
 	}
 	f.key(&fyne.KeyEvent{Name: fyne.KeyEscape})

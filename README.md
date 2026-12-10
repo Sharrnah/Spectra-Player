@@ -18,7 +18,7 @@ A desktop music player for Windows and Linux with audio-reactive shader visuals.
 - Drop audio or video files onto the player to play the first supported file immediately without replacing your queue.
 - Turn up quiet music to 150%. Videos remember a separate volume up to 400%, with soft peak limiting when boosted.
 - Follow synced lyrics in the sidebar or over the visuals, when available.
-- Open a separate visuals window, switch effects automatically, and adjust shader resolution for your GPU. Use **Visuals > Open visuals fullscreen** or the separate window's **...** menu. **F11** toggles fullscreen there.
+- Open a separate visuals window, switch effects automatically, and adjust shader resolution for your GPU. Use **Visuals > Open visuals fullscreen** or the separate window's **...** menu. **F11** toggles fullscreen there. On Windows and supported Linux X11 window managers, this is borderless windowed fullscreen without changing the display mode.
 
 ## Effect packs
 

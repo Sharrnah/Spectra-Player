@@ -143,12 +143,7 @@ func TestVisualWindowActionsFollowPicture(t *testing.T) {
 		var action string
 		window, fullscreen := visualWindowItems(tc.video, tr, fyne.KeyModifierControl,
 			func() { action = "window" }, func() { action = "fullscreen" })
-		if useWindowMaximize {
-			tc.fullscreen = "Open visuals maximized"
-			if tc.video {
-				tc.fullscreen = "Open video maximized"
-			}
-		}
+
 		if window.Label != tc.window || fullscreen.Label != tc.fullscreen {
 			t.Fatalf("unexpected menu labels: %q, %q", window.Label, fullscreen.Label)
 		}

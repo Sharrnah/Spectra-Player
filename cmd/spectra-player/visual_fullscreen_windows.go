@@ -8,7 +8,9 @@ import (
 	"fyne.io/fyne/v2/driver"
 )
 
-const useWindowMaximize = true
+const watchNativeMaximize = true
+
+type nativePresentation struct{ mode windowmode.Borderless }
 
 func nativeWindowHandle(w fyne.Window) (hwnd uintptr) {
 	if native, ok := w.(driver.NativeWindow); ok {
@@ -21,17 +23,17 @@ func nativeWindowHandle(w fyne.Window) (hwnd uintptr) {
 	return hwnd
 }
 
-func nativeMaximized(w fyne.Window) (active, supported bool) {
+func manuallyMaximized(w fyne.Window) bool {
 	hwnd := nativeWindowHandle(w)
-	return hwnd != 0 && windowmode.Maximized(hwnd), hwnd != 0
+	return hwnd != 0 && windowmode.Maximized(hwnd)
 }
 
-func setNativeMaximized(w fyne.Window, on bool) (bool, error) {
+func (n *nativePresentation) set(w fyne.Window, on bool) (bool, error) {
 	if hwnd := nativeWindowHandle(w); hwnd != 0 {
-		return true, windowmode.SetMaximized(hwnd, on)
+		return true, n.mode.Set(hwnd, on)
 	}
 	if _, ok := w.(driver.NativeWindow); ok {
-		return true, errors.New("maximizing requires a visible native window")
+		return true, errors.New("borderless fullscreen requires a visible native window")
 	}
 	return false, nil // Fyne's headless test driver.
 }

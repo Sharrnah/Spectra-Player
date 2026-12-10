@@ -1,11 +1,13 @@
-//go:build !windows
+//go:build !windows && (!linux || !cgo || (wayland && !x11))
 
 package main
 
 import "fyne.io/fyne/v2"
 
-const useWindowMaximize = false
+const watchNativeMaximize = false
 
-func nativeMaximized(fyne.Window) (bool, bool) { return false, false }
+type nativePresentation struct{}
 
-func setNativeMaximized(fyne.Window, bool) (bool, error) { return false, nil }
+func manuallyMaximized(fyne.Window) bool { return false }
+
+func (*nativePresentation) set(fyne.Window, bool) (bool, error) { return false, nil }
