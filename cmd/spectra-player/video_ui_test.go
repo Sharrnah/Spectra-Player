@@ -40,11 +40,16 @@ func TestVideoCanvasesSwitchIndependently(t *testing.T) {
 	if !out.showsVideo(mainPicture) || !out.showsVideo(detachedPicture) || !suspended {
 		t.Fatal("video not selected by default")
 	}
-	select {
-	case show := <-calls:
-		show()
-	case <-time.After(4 * time.Second):
-		t.Fatal("no video frame")
+	// With automatic decoding, route status can be dispatched before a frame.
+	timer := time.NewTimer(12 * time.Second)
+	defer timer.Stop()
+	for out.lastVideo == nil {
+		select {
+		case callback := <-calls:
+			callback()
+		case <-timer.C:
+			t.Fatal("no video frame")
+		}
 	}
 	if !out.main.frame.Visible() || !out.extra.frame.Visible() || out.main.frame.Image != out.extra.frame.Image ||
 		out.lastVideo == nil || out.lastVideo.Image.Bounds().Dx() != st.Video.Width {
@@ -119,6 +124,9 @@ func TestVideoSeekRetainsFrame(t *testing.T) {
 	out := newVisualOutput(a, tr)
 	out.openWindow()
 	t.Cleanup(out.closeWindow)
+	// This test holds a queued frame across a second seek. Keep the queue
+	// frame-only; automatic decoder route reporting is tested separately.
+	a.Preferences().SetBool(videoHardwareDecodePref, false)
 	v := newVideoPresentation(out, tr, e.MediaPosition, func(bool) {})
 	t.Cleanup(v.close)
 	calls := make(chan func(), 4)

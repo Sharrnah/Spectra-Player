@@ -28,9 +28,12 @@ else
   fetch "https://ffmpeg.org/ffmpeg-devel.asc" ffmpeg-devel.asc
 fi
 printf '%s  %s\n' "$digest" "$archive" | sha256sum --check -
-gpg --batch --yes --dearmor --output signing-key.gpg ffmpeg-devel.asc
-mkdir -m 700 gnupg
-gpg --no-options --homedir "$PWD/gnupg" --no-default-keyring --no-autostart --batch \
+# Explicit chmod via mkdir -m can fail on the MSYS2 runner's temporary
+# filesystem. The private mktemp workspace and umask keep this home isolated.
+(umask 077; mkdir gnupg)
+gpg_home=(--no-options --homedir "$PWD/gnupg" --batch)
+gpg "${gpg_home[@]}" --yes --dearmor --output signing-key.gpg ffmpeg-devel.asc
+gpg "${gpg_home[@]}" --no-default-keyring --no-autostart \
   --keyring "$PWD/signing-key.gpg" --status-fd 1 --verify "$archive.asc" "$archive" > signing-status
 grep -q "^\[GNUPG:\] VALIDSIG $signer " signing-status
 tar -xf "$archive"
